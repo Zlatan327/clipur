@@ -6,19 +6,23 @@
  */
 
 import { Bot } from 'grammy';
-import { getConfig } from './config';
-import { logger } from './logger';
+import { getConfig } from './config.js';
+import { logger } from './logger.js';
 
 let _bot: Bot | null = null;
+let _initPromise: Promise<void> | null = null;
 
-export function getBot(): Bot {
-  if (_bot) return _bot;
+export async function getBot(): Promise<Bot> {
+  if (_bot) {
+    if (_initPromise) await _initPromise;
+    return _bot;
+  }
 
   const config = getConfig();
-  _bot = new Bot(config.botToken);
+  const bot = new Bot(config.botToken);
 
   // ── /start command ──────────────────────────────────────────────
-  _bot.command('start', async (ctx) => {
+  bot.command('start', async (ctx) => {
     const userId = ctx.from?.id;
     logger.info('Received /start command', {
       userId,
@@ -35,7 +39,7 @@ export function getBot(): Bot {
   });
 
   // ── Echo handler for any other text message ─────────────────────
-  _bot.on('message:text', async (ctx) => {
+  bot.on('message:text', async (ctx) => {
     const userId = ctx.from?.id;
     const text = ctx.message.text;
 
@@ -50,12 +54,16 @@ export function getBot(): Bot {
   });
 
   // ── Catch-all error handler ─────────────────────────────────────
-  _bot.catch((err) => {
+  bot.catch((err) => {
     logger.error('Unhandled bot error', {
       error: err.message,
       // Never log the full error object — it may contain sensitive context.
     });
   });
+
+  _bot = bot;
+  _initPromise = bot.init();
+  await _initPromise;
 
   return _bot;
 }

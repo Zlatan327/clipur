@@ -5,7 +5,7 @@
  */
 
 import 'dotenv/config';
-import { getConfig } from '../src/config';
+import { getConfig } from '../src/config.js';
 
 async function main(): Promise<void> {
   const config = getConfig();

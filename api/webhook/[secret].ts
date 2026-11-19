@@ -14,10 +14,10 @@
  * grammY handles the actual reply via Telegram API calls.
  */
 
-import type { VercelRequest, VercelResponse } from '../../src/vercel-types';
-import { getBot } from '../../src/bot';
-import { getConfig } from '../../src/config';
-import { logger } from '../../src/logger';
+import type { VercelRequest, VercelResponse } from '../../src/vercel-types.js';
+import { getBot } from '../../src/bot.js';
+import { getConfig } from '../../src/config.js';
+import { logger } from '../../src/logger.js';
 import crypto from 'crypto';
 
 /** Generate a request ID for correlation. */
@@ -68,7 +68,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
   // ── Hand off to grammY ─────────────────────────────────────────
   try {
-    const bot = getBot();
+    const bot = await getBot();
 
     const update = req.body as unknown;
 

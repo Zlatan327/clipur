@@ -8,7 +8,7 @@
  */
 
 import 'dotenv/config';
-import { getConfig, getWebhookUrl } from '../src/config';
+import { getConfig, getWebhookUrl } from '../src/config.js';
 
 async function main(): Promise<void> {
   const config = getConfig();
