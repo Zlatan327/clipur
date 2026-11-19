@@ -26,6 +26,9 @@ describe('Downloader Module (Phase 2 & 3)', () => {
     expect(extractVodId('https://www.twitch.tv/videos/2932584079')).toBe('2932584079');
     expect(extractVodId('https://twitch.tv/videos/2932584079?t=01h20m15s')).toBe('2932584079');
     expect(extractVodId('https://m.twitch.tv/videos/2932584079/')).toBe('2932584079');
+    expect(extractVodId('https://www.twitch.tv/kaicenat/v/2932305259?sr=a')).toBe('2932305259');
+    expect(extractVodId('twitch.tv/kaicenat/v/2932305259')).toBe('2932305259');
+    expect(extractVodId('https://twitch.tv/v/2932305259')).toBe('2932305259');
     expect(extractVodId('https://clips.twitch.tv/AlertWimpyDogeBCouch')).toBeNull();
   });
 

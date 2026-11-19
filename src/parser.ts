@@ -66,10 +66,24 @@ export function parseTimestampToSeconds(input: string): number | null {
   return null;
 }
 
-/** Extracts candidate URLs from message text. */
+/** Extracts candidate URLs from message text, including bare Twitch domains without http(s). */
 export function extractUrls(text: string): string[] {
+  // 1. Matches standard http(s) URLs
   const urlRegex = /https?:\/\/[^\s<>"'{}|\\^`[\]]+/gi;
-  return text.match(urlRegex) || [];
+  const urls = text.match(urlRegex) || [];
+  if (urls.length > 0) return urls;
+
+  // 2. Matches bare Twitch URLs without protocol (e.g. "twitch.tv/..." or "clips.twitch.tv/...")
+  const bareTwitchRegex =
+    /(?:^|\s)((?:clips\.twitch\.tv|twitch\.tv|www\.twitch\.tv|m\.twitch\.tv)\/[^\s<>"'{}|\\^`[\]]+)/gi;
+  const bareMatches: string[] = [];
+  let m;
+  while ((m = bareTwitchRegex.exec(text)) !== null) {
+    if (m[1]) {
+      bareMatches.push(`https://${m[1]}`);
+    }
+  }
+  return bareMatches;
 }
 
 /** Extracts quality preference if mentioned in text. */

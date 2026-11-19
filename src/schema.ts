@@ -68,8 +68,8 @@ export function validateTwitchUrl(rawUrl: string): {
       return { valid: true, url: parsed.toString(), type: 'clip' };
     }
 
-    // twitch.tv/videos/<vodId>
-    if (pathname.includes('/videos/') && pathname.length > 8) {
+    // twitch.tv/videos/<vodId>, twitch.tv/<channel>/v/<vodId>, twitch.tv/v/<vodId>
+    if (/(?:\/videos\/|\/video\/|\/v\/)\d+/.test(pathname)) {
       return { valid: true, url: parsed.toString(), type: 'vod' };
     }
 

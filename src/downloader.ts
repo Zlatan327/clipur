@@ -56,12 +56,12 @@ export function extractClipSlug(url: string): string | null {
   }
 }
 
-/** Extracts the numeric VOD ID from a Twitch video URL. */
+/** Extracts the numeric VOD ID from a Twitch video URL (supports /videos/<id>, /<channel>/v/<id>, /v/<id>). */
 export function extractVodId(url: string): string | null {
   try {
-    const parsed = new URL(url);
+    const parsed = new URL(url.startsWith('http') ? url : `https://${url}`);
     const pathname = parsed.pathname;
-    const match = pathname.match(/\/videos\/(\d+)/);
+    const match = pathname.match(/(?:\/videos\/|\/video\/|\/v\/)(\d+)/);
     return match ? match[1] || null : null;
   } catch {
     return null;

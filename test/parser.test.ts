@@ -19,10 +19,18 @@ describe('Twitch URL Validation & SSRF Prevention', () => {
     ).toBe(true);
   });
 
-  it('accepts standard Twitch VOD URLs', () => {
-    const res = validateTwitchUrl('https://www.twitch.tv/videos/2301982312');
-    expect(res.valid).toBe(true);
-    expect(res.type).toBe('vod');
+  it('accepts standard Twitch VOD URLs and /v/ mobile links', () => {
+    const res1 = validateTwitchUrl('https://www.twitch.tv/videos/2301982312');
+    expect(res1.valid).toBe(true);
+    expect(res1.type).toBe('vod');
+
+    const res2 = validateTwitchUrl('https://www.twitch.tv/kaicenat/v/2932305259?sr=a');
+    expect(res2.valid).toBe(true);
+    expect(res2.type).toBe('vod');
+
+    const res3 = validateTwitchUrl('https://twitch.tv/v/2932305259');
+    expect(res3.valid).toBe(true);
+    expect(res3.type).toBe('vod');
   });
 
   it('rejects non-Twitch domains (SSRF protection)', () => {
@@ -59,6 +67,18 @@ describe('Timestamp Parsing (parseTimestampToSeconds)', () => {
   it('rejects invalid or negative timestamps', () => {
     expect(parseTimestampToSeconds('invalid')).toBe(null);
     expect(parseTimestampToSeconds('-10')).toBe(null);
+  });
+});
+
+describe('URL Extraction (extractUrls)', () => {
+  it('extracts standard http/https URLs', () => {
+    const urls = extractUrls('Check this out: https://clips.twitch.tv/abc 720p');
+    expect(urls).toEqual(['https://clips.twitch.tv/abc']);
+  });
+
+  it('extracts bare Twitch URLs without protocol', () => {
+    const urls = extractUrls('twitch.tv/kaicenat/v/2932305259\n\n30 secs');
+    expect(urls).toEqual(['https://twitch.tv/kaicenat/v/2932305259']);
   });
 });
 
