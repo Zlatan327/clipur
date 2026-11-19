@@ -22,6 +22,8 @@ export interface Config {
   telegramSecretToken: string;
   /** Base URL of the deployment, no trailing slash. */
   baseUrl: string;
+  /** Optional Gemini API key for structured natural language parsing. */
+  geminiApiKey?: string;
 }
 
 let _config: Config | null = null;
@@ -34,6 +36,7 @@ export function getConfig(): Config {
     webhookSecret: requireEnv('WEBHOOK_SECRET'),
     telegramSecretToken: requireEnv('TELEGRAM_SECRET_TOKEN'),
     baseUrl: requireEnv('BASE_URL'),
+    geminiApiKey: process.env['GEMINI_API_KEY']?.trim() || undefined,
   };
 
   return _config;
