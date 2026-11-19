@@ -6,11 +6,13 @@
 
 import { Bot } from 'grammy';
 import crypto from 'crypto';
+import { waitUntil } from '@vercel/functions';
 import { getConfig } from './config.js';
 import { logger } from './logger.js';
 import { parseMessage } from './parser.js';
 import { getJobStore } from './storage.js';
 import { ClipJob } from './schema.js';
+import { processClipJob } from './processor.js';
 
 let _bot: Bot | null = null;
 let _initPromise: Promise<void> | null = null;
@@ -175,6 +177,15 @@ export async function getBot(): Promise<Bot> {
         `_Check status anytime with:_ \`/status ${job.id}\``,
       { parse_mode: 'Markdown' },
     );
+
+    // 5. Trigger Asynchronous Video Processing (Phase 2)
+    // Runs in the background without blocking the Telegram webhook response.
+    try {
+      waitUntil(processClipJob(job.id));
+    } catch {
+      // Fallback for local long polling or environments without waitUntil
+      void processClipJob(job.id);
+    }
   });
 
   // ── Catch-all error handler ─────────────────────────────────────

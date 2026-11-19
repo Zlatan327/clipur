@@ -1,7 +1,7 @@
 node_modules/
 dist/
-.env
-.vercel
-
 .vercel
 .env*
+bin/*.exe
+tmp/
+*.mp4
