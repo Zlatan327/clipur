@@ -9,15 +9,12 @@
  */
 
 import { getJobStore } from './storage.js';
-import { downloadAndUploadClip } from './downloader.js';
+import { downloadAndUploadMedia } from './downloader.js';
 import { logger } from './logger.js';
 import { getBot } from './bot.js';
 
 export function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 export async function processClipJob(jobId: string): Promise<void> {
@@ -33,7 +30,13 @@ export async function processClipJob(jobId: string): Promise<void> {
   await store.updateJob(jobId, { status: 'downloading' });
   logger.info('Processing job', { jobId, status: 'downloading' });
 
-  const result = await downloadAndUploadClip(job.id, job.sourceUrl, job.quality);
+  const result = await downloadAndUploadMedia(
+    job.id,
+    job.sourceUrl,
+    job.startTimeSeconds,
+    job.durationSeconds,
+    job.quality,
+  );
 
   const bot = await getBot();
 

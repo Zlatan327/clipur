@@ -9,8 +9,14 @@ import { validateTwitchUrl } from '../src/schema.js';
 
 describe('Twitch URL Validation & SSRF Prevention', () => {
   it('accepts standard Twitch clip URLs', () => {
-    expect(validateTwitchUrl('https://clips.twitch.tv/AlertWimpyDogeBCouch-u7VJ1kXWw72CzBhk').valid).toBe(true);
-    expect(validateTwitchUrl('https://www.twitch.tv/asianjeff/clip/AlertWimpyDogeBCouch-u7VJ1kXWw72CzBhk').valid).toBe(true);
+    expect(
+      validateTwitchUrl('https://clips.twitch.tv/AlertWimpyDogeBCouch-u7VJ1kXWw72CzBhk').valid,
+    ).toBe(true);
+    expect(
+      validateTwitchUrl(
+        'https://www.twitch.tv/asianjeff/clip/AlertWimpyDogeBCouch-u7VJ1kXWw72CzBhk',
+      ).valid,
+    ).toBe(true);
   });
 
   it('accepts standard Twitch VOD URLs', () => {
@@ -119,7 +125,9 @@ describe('Full parseMessage Pipeline', () => {
   });
 
   it('successfully parses valid Twitch clip message', async () => {
-    const res = await parseMessage('https://clips.twitch.tv/AlertWimpyDogeBCouch-u7VJ1kXWw72CzBhk 0:15 20s');
+    const res = await parseMessage(
+      'https://clips.twitch.tv/AlertWimpyDogeBCouch-u7VJ1kXWw72CzBhk 0:15 20s',
+    );
     expect(res.success).toBe(true);
     expect(res.urlType).toBe('clip');
     expect(res.request?.startTimeSeconds).toBe(15);

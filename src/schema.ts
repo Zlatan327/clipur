@@ -35,7 +35,11 @@ export const ALLOWED_TWITCH_HOSTS = [
 ] as const;
 
 /** Validate and normalize Twitch URLs. */
-export function validateTwitchUrl(rawUrl: string): { valid: boolean; url?: string; type?: UrlType } {
+export function validateTwitchUrl(rawUrl: string): {
+  valid: boolean;
+  url?: string;
+  type?: UrlType;
+} {
   try {
     const parsed = new URL(rawUrl);
     const hostname = parsed.hostname.toLowerCase();

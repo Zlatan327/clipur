@@ -32,6 +32,7 @@
     "@vercel/blob": "^2.9.0",
     "@vercel/functions": "^3.11.3",
     "grammy": "^1.46.0",
+    "mux.js": "^6.3.0",
     "typescript": "^5.9.3",
     "yt-dlp-wrap": "^2.3.12",
     "zod": "^4.6.7"

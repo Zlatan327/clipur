@@ -71,13 +71,17 @@ export async function getBot(): Promise<Bot> {
     const jobId = parts[1];
 
     if (!jobId) {
-      await ctx.reply('⚠️ Please provide a Job ID: <code>/status &lt;jobId&gt;</code>', { parse_mode: 'HTML' });
+      await ctx.reply('⚠️ Please provide a Job ID: <code>/status &lt;jobId&gt;</code>', {
+        parse_mode: 'HTML',
+      });
       return;
     }
 
     const job = await store.getJob(jobId);
     if (!job) {
-      await ctx.reply(`❌ Job not found: <code>${escapeHtml(jobId)}</code>`, { parse_mode: 'HTML' });
+      await ctx.reply(`❌ Job not found: <code>${escapeHtml(jobId)}</code>`, {
+        parse_mode: 'HTML',
+      });
       return;
     }
 

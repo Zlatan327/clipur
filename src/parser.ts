@@ -75,7 +75,12 @@ export function extractUrls(text: string): string[] {
 /** Extracts quality preference if mentioned in text. */
 export function extractQuality(text: string): QualityPreset {
   const lower = text.toLowerCase();
-  if (lower.includes('1080p') || lower.includes('best') || lower.includes('max') || lower.includes('highest')) {
+  if (
+    lower.includes('1080p') ||
+    lower.includes('best') ||
+    lower.includes('max') ||
+    lower.includes('highest')
+  ) {
     return 'best';
   }
   if (lower.includes('480p')) return '480p';
@@ -208,7 +213,11 @@ Rules:
               enum: ['best', '720p', '480p', '360p'],
               description: 'Video quality preference',
             },
-            title: { type: Type.STRING, description: 'Optional title for the clip', nullable: true },
+            title: {
+              type: Type.STRING,
+              description: 'Optional title for the clip',
+              nullable: true,
+            },
           },
           required: ['startTimeSeconds', 'durationSeconds', 'quality'],
         },
@@ -222,7 +231,8 @@ Rules:
 
     return {
       sourceUrl: validatedUrl,
-      startTimeSeconds: typeof rawJson['startTimeSeconds'] === 'number' ? rawJson['startTimeSeconds'] : 0,
+      startTimeSeconds:
+        typeof rawJson['startTimeSeconds'] === 'number' ? rawJson['startTimeSeconds'] : 0,
       durationSeconds:
         typeof rawJson['durationSeconds'] === 'number'
           ? Math.min(Math.max(rawJson['durationSeconds'], 5), 60)
@@ -247,7 +257,8 @@ export async function parseMessage(text: string, geminiApiKey?: string): Promise
   if (rawUrls.length === 0) {
     return {
       success: false,
-      error: '❌ No link found. Please send a Twitch clip or VOD link (e.g. https://clips.twitch.tv/...).',
+      error:
+        '❌ No link found. Please send a Twitch clip or VOD link (e.g. https://clips.twitch.tv/...).',
     };
   }
 

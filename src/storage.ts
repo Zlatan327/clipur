@@ -86,7 +86,10 @@ class MemoryJobStore implements JobStore {
 
     if (timestamps.length >= maxRequests) {
       const oldestInWindow = timestamps[0] || now;
-      const resetSeconds = Math.max(1, Math.ceil((oldestInWindow + windowSeconds * 1000 - now) / 1000));
+      const resetSeconds = Math.max(
+        1,
+        Math.ceil((oldestInWindow + windowSeconds * 1000 - now) / 1000),
+      );
       return { allowed: false, remaining: 0, resetSeconds };
     }
 
