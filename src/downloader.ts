@@ -30,32 +30,74 @@ export interface DownloadResult {
 }
 
 /** Locates or stages the yt-dlp binary for execution. */
-export function getBinaryPath(): string {
+export async function ensureBinaryPath(): Promise<string> {
   if (process.platform === 'win32') {
     const winPath = path.resolve('bin', 'yt-dlp.exe');
     if (fs.existsSync(winPath)) return winPath;
-  } else {
-    // In Lambda/Vercel Linux, copy to /tmp to ensure execute permissions
-    const tmpBinPath = path.join(os.tmpdir(), 'yt-dlp');
-    if (fs.existsSync(tmpBinPath)) return tmpBinPath;
+    const cwdWinPath = path.join(process.cwd(), 'bin', 'yt-dlp.exe');
+    if (fs.existsSync(cwdWinPath)) return cwdWinPath;
+    return 'yt-dlp.exe';
+  }
 
-    const localBinPath = path.resolve('bin', 'yt-dlp');
-    if (fs.existsSync(localBinPath)) {
+  // Linux / Vercel Serverless
+  const tmpBinPath = path.join(os.tmpdir(), 'yt-dlp');
+  if (fs.existsSync(tmpBinPath)) {
+    try {
+      fs.chmodSync(tmpBinPath, 0o755);
+    } catch {
+      // Ignore chmod error
+    }
+    return tmpBinPath;
+  }
+
+  const candidates = [
+    path.resolve('bin', 'yt-dlp'),
+    path.join(process.cwd(), 'bin', 'yt-dlp'),
+  ];
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
       try {
-        fs.copyFileSync(localBinPath, tmpBinPath);
+        fs.copyFileSync(candidate, tmpBinPath);
         fs.chmodSync(tmpBinPath, 0o755);
         return tmpBinPath;
       } catch (err) {
         logger.warn('Failed to copy binary to /tmp, trying direct path', {
           error: err instanceof Error ? err.message : String(err),
         });
-        return localBinPath;
+        return candidate;
       }
     }
   }
 
-  // Fallback to system PATH
+  // Fallback: download standalone 3MB binary directly to /tmp
+  try {
+    logger.info('yt-dlp binary not found locally, downloading to /tmp...');
+    const url = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp';
+    const res = await fetch(url);
+    if (res.ok) {
+      const buffer = Buffer.from(await res.arrayBuffer());
+      fs.writeFileSync(tmpBinPath, buffer, { mode: 0o755 });
+      logger.info('Downloaded yt-dlp to /tmp successfully', { size: buffer.length });
+      return tmpBinPath;
+    }
+  } catch (err) {
+    logger.error('Failed to download fallback yt-dlp binary', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
   return 'yt-dlp';
+}
+
+/** Synchronous version for backwards compatibility. */
+export function getBinaryPath(): string {
+  if (process.platform === 'win32') {
+    return path.resolve('bin', 'yt-dlp.exe');
+  }
+  const tmpBinPath = path.join(os.tmpdir(), 'yt-dlp');
+  if (fs.existsSync(tmpBinPath)) return tmpBinPath;
+  return path.resolve('bin', 'yt-dlp');
 }
 
 /** Maps quality preset to safe yt-dlp format selector. */
@@ -100,7 +142,7 @@ export async function downloadAndUploadClip(
   const tmpDir = os.tmpdir();
   const outputFileName = `clip_${jobId}.mp4`;
   const outputPath = path.join(tmpDir, outputFileName);
-  const binary = getBinaryPath();
+  const binary = await ensureBinaryPath();
   const format = getFormatSelector(quality);
 
   const startTime = Date.now();
