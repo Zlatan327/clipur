@@ -1,7 +1,10 @@
 /**
  * grammY bot instance — shared across webhook invocations.
  *
- * Implements Phase 1 Message Parsing, Rate Limiting, and Job Storage.
+ * Implements Phase 1 & 2:
+ * - Robust HTML formatting (no Markdown entity parsing bugs).
+ * - Message parsing, Rate Limiting, Job Storage.
+ * - Asynchronous background clip downloading & Vercel Blob delivery.
  */
 
 import { Bot } from 'grammy';
@@ -12,7 +15,7 @@ import { logger } from './logger.js';
 import { parseMessage } from './parser.js';
 import { getJobStore } from './storage.js';
 import { ClipJob } from './schema.js';
-import { processClipJob } from './processor.js';
+import { processClipJob, escapeHtml } from './processor.js';
 
 let _bot: Bot | null = null;
 let _initPromise: Promise<void> | null = null;
@@ -48,15 +51,15 @@ export async function getBot(): Promise<Bot> {
     });
 
     await ctx.reply(
-      '👋 *Welcome to Clipur!*\n\n' +
+      '👋 <b>Welcome to Clipur!</b>\n\n' +
         'Send me any Twitch clip or VOD link with your clipping requirements.\n\n' +
-        '*Examples:*\n' +
-        '• `https://clips.twitch.tv/AlertWimpy...`\n' +
-        '• `https://twitch.tv/videos/1234567 14:30 20s`\n' +
-        '• `https://twitch.tv/videos/1234567 from 1:20 for 30s 720p`\n' +
-        '• Natural language: `"Clip from 0:45 for 15s in best quality https://..."`\n\n' +
-        'Use /status `<jobId>` to check the status of any job.',
-      { parse_mode: 'Markdown' },
+        '<b>Examples:</b>\n' +
+        '• <code>https://clips.twitch.tv/...</code>\n' +
+        '• <code>https://twitch.tv/videos/... 14:30 20s</code>\n' +
+        '• <code>https://twitch.tv/videos/... from 1:20 for 30s 720p</code>\n' +
+        '• Natural language: <i>"Clip from 0:45 for 15s in best quality https://..."</i>\n\n' +
+        'Use /status <code>&lt;jobId&gt;</code> to check the status of any job.',
+      { parse_mode: 'HTML' },
     );
   });
 
@@ -68,32 +71,37 @@ export async function getBot(): Promise<Bot> {
     const jobId = parts[1];
 
     if (!jobId) {
-      await ctx.reply('⚠️ Please provide a Job ID: `/status <jobId>`', { parse_mode: 'Markdown' });
+      await ctx.reply('⚠️ Please provide a Job ID: <code>/status &lt;jobId&gt;</code>', { parse_mode: 'HTML' });
       return;
     }
 
     const job = await store.getJob(jobId);
     if (!job) {
-      await ctx.reply(`❌ Job not found: \`${jobId}\``, { parse_mode: 'Markdown' });
+      await ctx.reply(`❌ Job not found: <code>${escapeHtml(jobId)}</code>`, { parse_mode: 'HTML' });
       return;
     }
 
     // Security: users can only view their own jobs
     if (job.userId !== userId) {
-      await ctx.reply('🔒 You do not have permission to inspect this job.', { parse_mode: 'Markdown' });
+      await ctx.reply('🔒 You do not have permission to inspect this job.', { parse_mode: 'HTML' });
       return;
     }
 
+    const downloadLink = job.output?.blobUrl
+      ? `\n🔗 <a href="${escapeHtml(job.output.blobUrl)}"><b>Download Clip</b></a>`
+      : '';
+
     await ctx.reply(
-      `📋 *Job Status*\n` +
+      `📋 <b>Job Status</b>\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
-        `🆔 *ID:* \`${job.id}\`\n` +
-        `📊 *Status:* \`${job.status.toUpperCase()}\`\n` +
-        `⏱️ *Time Range:* ${formatTimestamp(job.startTimeSeconds)} (+${job.durationSeconds}s)\n` +
-        `🎚️ *Quality:* \`${job.quality}\`\n` +
-        `📅 *Created:* ${new Date(job.createdAt).toLocaleTimeString()}` +
-        (job.errorReason ? `\n❌ *Error:* ${job.errorReason}` : ''),
-      { parse_mode: 'Markdown' },
+        `🆔 <b>ID:</b> <code>${escapeHtml(job.id)}</code>\n` +
+        `📊 <b>Status:</b> <code>${escapeHtml(job.status.toUpperCase())}</code>\n` +
+        `⏱️ <b>Time Range:</b> ${formatTimestamp(job.startTimeSeconds)} (+${job.durationSeconds}s)\n` +
+        `🎚️ <b>Quality:</b> <code>${escapeHtml(job.quality)}</code>\n` +
+        `📅 <b>Created:</b> ${new Date(job.createdAt).toLocaleTimeString()}` +
+        (job.errorReason ? `\n❌ <b>Error:</b> ${escapeHtml(job.errorReason)}` : '') +
+        downloadLink,
+      { parse_mode: 'HTML' },
     );
   });
 
@@ -119,8 +127,8 @@ export async function getBot(): Promise<Bot> {
     if (!rateLimit.allowed) {
       logger.warn('Rate limit exceeded', { userId, resetSeconds: rateLimit.resetSeconds });
       await ctx.reply(
-        `⏳ *Rate limit reached.* Please wait ${rateLimit.resetSeconds}s before submitting another request.`,
-        { parse_mode: 'Markdown' },
+        `⏳ <b>Rate limit reached.</b> Please wait ${rateLimit.resetSeconds}s before submitting another request.`,
+        { parse_mode: 'HTML' },
       );
       return;
     }
@@ -162,20 +170,20 @@ export async function getBot(): Promise<Bot> {
 
     // 4. Send Confirmation to User
     const startTimeStr = formatTimestamp(job.startTimeSeconds);
-    const titleLine = job.title ? `\n🏷️ *Title:* _${job.title}_` : '';
+    const titleLine = job.title ? `\n🏷️ <b>Title:</b> <i>${escapeHtml(job.title)}</i>` : '';
 
     await ctx.reply(
-      `🎬 *Clip Job Confirmed!*\n` +
+      `🎬 <b>Clip Job Confirmed!</b>\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
-        `🆔 *Job ID:* \`${job.id}\`\n` +
-        `📺 *Type:* Twitch ${job.urlType.toUpperCase()}\n` +
-        `⏱️ *Start:* \`${startTimeStr}\` (${job.startTimeSeconds}s)\n` +
-        `⏳ *Duration:* \`${job.durationSeconds}s\`\n` +
-        `🎚️ *Quality:* \`${job.quality}\`${titleLine}\n` +
-        `📊 *Status:* \`PENDING\`\n` +
+        `🆔 <b>Job ID:</b> <code>${escapeHtml(job.id)}</code>\n` +
+        `📺 <b>Type:</b> Twitch ${job.urlType.toUpperCase()}\n` +
+        `⏱️ <b>Start:</b> <code>${startTimeStr}</code> (${job.startTimeSeconds}s)\n` +
+        `⏳ <b>Duration:</b> <code>${job.durationSeconds}s</code>\n` +
+        `🎚️ <b>Quality:</b> <code>${escapeHtml(job.quality)}</code>${titleLine}\n` +
+        `📊 <b>Status:</b> <code>PENDING</code>\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
-        `_Check status anytime with:_ \`/status ${job.id}\``,
-      { parse_mode: 'Markdown' },
+        `<i>Check status anytime with:</i> <code>/status ${escapeHtml(job.id)}</code>`,
+      { parse_mode: 'HTML' },
     );
 
     // 5. Trigger Asynchronous Video Processing (Phase 2)
