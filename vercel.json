@@ -5,5 +5,11 @@
       "maxDuration": 60,
       "includeFiles": "bin/**"
     }
-  }
+  },
+  "crons": [
+    {
+      "path": "/api/cron/cleanup",
+      "schedule": "0 3 * * *"
+    }
+  ]
 }

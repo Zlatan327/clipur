@@ -8,6 +8,7 @@
  * 4. Sends a completion notification to the user in Telegram using robust HTML formatting.
  */
 
+import { InlineKeyboard } from 'grammy';
 import { getJobStore } from './storage.js';
 import { downloadAndUploadMedia } from './downloader.js';
 import { logger } from './logger.js';
@@ -54,20 +55,54 @@ export async function processClipJob(jobId: string): Promise<void> {
 
     logger.info('Job processed successfully', { jobId, blobUrl: result.blobUrl, sizeMb });
 
-    // Send completion message to user in HTML
+    // Send completion message or video directly to user
     try {
-      const messageHtml =
+      const keyboard = new InlineKeyboard()
+        .url('⬇️ Download MP4', result.blobUrl)
+        .url('📺 Source on Twitch', job.sourceUrl);
+
+      const captionHtml =
         `🎉 <b>Your Clip is Ready!</b>\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
-        `🆔 <b>Job ID:</b> <code>${escapeHtml(job.id)}</code>\n` +
-        `📦 <b>File Size:</b> <code>${sizeMb} MB</code>\n` +
+        `🆔 <b>ID:</b> <code>${escapeHtml(job.id)}</code>\n` +
         `⏱️ <b>Duration:</b> <code>${result.durationSeconds || job.durationSeconds}s</code>\n` +
-        `🎚️ <b>Quality:</b> <code>${escapeHtml(job.quality)}</code>\n` +
-        `━━━━━━━━━━━━━━━━━━━━\n` +
-        `🔗 <a href="${escapeHtml(result.blobUrl)}"><b>Click here to download your clip</b></a>\n\n` +
-        `<i>Direct link hosted on high-speed Vercel Blob storage.</i>`;
+        `📦 <b>Size:</b> <code>${sizeMb} MB</code> | 🎚️ <code>${escapeHtml(job.quality)}</code>`;
 
-      await bot.api.sendMessage(job.chatId, messageHtml, { parse_mode: 'HTML' });
+      let deliveredAsVideo = false;
+
+      // Direct Telegram video delivery for files under 45MB
+      if ((result.fileSizeBytes || 0) <= 45 * 1024 * 1024) {
+        try {
+          await bot.api.sendVideo(job.chatId, result.blobUrl, {
+            caption: captionHtml,
+            parse_mode: 'HTML',
+            supports_streaming: true,
+            duration: result.durationSeconds || job.durationSeconds,
+            reply_markup: keyboard,
+          });
+          deliveredAsVideo = true;
+          logger.info('Delivered native Telegram video', { jobId });
+        } catch (videoErr) {
+          logger.warn('Direct sendVideo failed, falling back to message with download link', {
+            jobId,
+            error: videoErr instanceof Error ? videoErr.message : String(videoErr),
+          });
+        }
+      }
+
+      // Fallback message for large files or if sendVideo fails
+      if (!deliveredAsVideo) {
+        const messageHtml =
+          `${captionHtml}\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `🔗 <a href="${escapeHtml(result.blobUrl)}"><b>Click here to download your clip</b></a>\n\n` +
+          `<i>Direct link hosted on high-speed Vercel Blob CDN.</i>`;
+
+        await bot.api.sendMessage(job.chatId, messageHtml, {
+          parse_mode: 'HTML',
+          reply_markup: keyboard,
+        });
+      }
     } catch (err) {
       logger.error('Failed to send Telegram completion notification', {
         jobId,

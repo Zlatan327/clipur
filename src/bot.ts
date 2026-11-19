@@ -7,7 +7,7 @@
  * - Asynchronous background clip downloading & Vercel Blob delivery.
  */
 
-import { Bot } from 'grammy';
+import { Bot, InlineKeyboard } from 'grammy';
 import crypto from 'crypto';
 import { waitUntil } from '@vercel/functions';
 import { getConfig } from './config.js';
@@ -95,6 +95,12 @@ export async function getBot(): Promise<Bot> {
       ? `\n🔗 <a href="${escapeHtml(job.output.blobUrl)}"><b>Download Clip</b></a>`
       : '';
 
+    const keyboard = job.output?.blobUrl
+      ? new InlineKeyboard()
+          .url('⬇️ Download Clip', job.output.blobUrl)
+          .url('📺 Watch on Twitch', job.sourceUrl)
+      : undefined;
+
     await ctx.reply(
       `📋 <b>Job Status</b>\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
@@ -105,7 +111,7 @@ export async function getBot(): Promise<Bot> {
         `📅 <b>Created:</b> ${new Date(job.createdAt).toLocaleTimeString()}` +
         (job.errorReason ? `\n❌ <b>Error:</b> ${escapeHtml(job.errorReason)}` : '') +
         downloadLink,
-      { parse_mode: 'HTML' },
+      { parse_mode: 'HTML', reply_markup: keyboard },
     );
   });
 
