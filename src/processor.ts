@@ -80,8 +80,11 @@ export async function processClipJob(jobId: string): Promise<void> {
 
       let deliveredAsVideo = false;
 
-      // Direct Telegram video delivery for files under 45MB
-      if ((result.fileSizeBytes || 0) <= 45 * 1024 * 1024) {
+      // Telegram Bot API enforces a 20 MB limit when sending media by URL.
+      // Files <= 20 MB are rendered natively with an in-chat video player.
+      const TELEGRAM_URL_LIMIT_BYTES = 20 * 1024 * 1024;
+
+      if ((result.fileSizeBytes || 0) <= TELEGRAM_URL_LIMIT_BYTES) {
         try {
           await bot.api.sendVideo(job.chatId, result.blobUrl, {
             caption: captionHtml,
@@ -100,13 +103,19 @@ export async function processClipJob(jobId: string): Promise<void> {
         }
       }
 
-      // Fallback message for large files or if sendVideo fails
+      // High-speed CDN download link for files > 20 MB (or if sendVideo fails)
       if (!deliveredAsVideo) {
+        const sizeNote =
+          (result.fileSizeBytes || 0) > TELEGRAM_URL_LIMIT_BYTES
+            ? `\n\n💡 <i>Telegram only embeds native in-chat video players for files under 20 MB. For an in-chat player, request a shorter duration (e.g. 15s) or 480p!</i>`
+            : '';
+
         const messageHtml =
           `${captionHtml}\n` +
           `━━━━━━━━━━━━━━━━━━━━\n` +
           `🔗 <a href="${escapeHtml(result.blobUrl)}"><b>Click here to download your clip</b></a>\n\n` +
-          `<i>Direct link hosted on high-speed Vercel Blob CDN.</i>`;
+          `<i>Direct link hosted on high-speed Vercel Blob CDN.</i>` +
+          sizeNote;
 
         await bot.api.sendMessage(job.chatId, messageHtml, {
           parse_mode: 'HTML',
