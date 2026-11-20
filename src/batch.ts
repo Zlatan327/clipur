@@ -182,7 +182,37 @@ export function parseBatchInstructions(textWithoutUrl: string, urlTimestampSecon
     .replace(/\b(?:best|1080p|720p|480p|360p|max|highest)\b/gi, '')
     .trim();
 
-  // ── Style 1: Split into N equal parts ───────────────────────────────
+  // ── Style 1 (High Precedence): Explicit Ranges ─────────────────────
+  // Look for patterns like "0:05-0:15", "0:05 to 0:15", "0:05 - 0:15", "[0:05-0:15]"
+  // Handles requests like:
+  // "0:05-0:15, 0:25-0:35"
+  // "2 parts 0:05-0:15, 0:25-0:35"
+  // "2 parts: 0:05-0:15, 0:25-0:35"
+  // "[0:10-0:20] [0:30-0:40]"
+  const rangePattern = /([\d:hms]+)\s*(?:-|to)\s*([\d:hms]+)/gi;
+  const foundRanges: string[] = [];
+  let rm: RegExpExecArray | null;
+  while ((rm = rangePattern.exec(textCleaned)) !== null) {
+    if (rm[1] && rm[2]) {
+      foundRanges.push(`${rm[1]}-${rm[2]}`);
+    }
+  }
+
+  if (
+    foundRanges.length >= 2 ||
+    (foundRanges.length === 1 && (textCleaned.includes(',') || textCleaned.toLowerCase().includes('part')))
+  ) {
+    const plan = planExplicitRanges(foundRanges, quality);
+    if (plan) {
+      const validation = validateBatchPlan(plan);
+      if (!validation.valid) {
+        return { isBatch: true, error: validation.error };
+      }
+      return { isBatch: true, plan };
+    }
+  }
+
+  // ── Style 2: Split into N equal parts ───────────────────────────────
   // Examples:
   // "3 parts 15s", "split 4 parts of 10secs", "from 1:00 split 3 parts 15s"
   // "every 20s for 3 parts"
@@ -222,39 +252,6 @@ export function parseBatchInstructions(textWithoutUrl: string, urlTimestampSecon
         return { isBatch: true, error: validation.error };
       }
       return { isBatch: true, plan };
-    }
-  }
-
-  // ── Style 2: Explicit Comma / Semicolon / Space-delimited ranges ─────
-  // Examples:
-  // "0:10-0:25, 0:40-0:55"
-  // "0:10-0:20, 0:30-0:45, 1:00-1:15"
-  // "[0:10-0:20] [0:30-0:40]"
-  if (textCleaned.includes('-') || textCleaned.includes(' to ')) {
-    // Check if there are range tokens separated by comma or multiple brackets
-    const rawCandidates = textCleaned.includes(',')
-      ? textCleaned.split(',').map((s) => s.trim()).filter(Boolean)
-      : textCleaned.match(/\[?[^\]\s,]+(?:-|to)[^\]\s,]+\]?/g) || [];
-
-    if (rawCandidates.length >= 2) {
-      const plan = planExplicitRanges(rawCandidates, quality);
-      if (plan) {
-        const validation = validateBatchPlan(plan);
-        if (!validation.valid) {
-          return { isBatch: true, error: validation.error };
-        }
-        return { isBatch: true, plan };
-      }
-    } else if (rawCandidates.length === 1 && (textCleaned.includes(',') || textCleaned.includes('part'))) {
-      // Single range explicitly marked as part
-      const plan = planExplicitRanges(rawCandidates, quality);
-      if (plan) {
-        const validation = validateBatchPlan(plan);
-        if (!validation.valid) {
-          return { isBatch: true, error: validation.error };
-        }
-        return { isBatch: true, plan };
-      }
     }
   }
 

@@ -157,6 +157,19 @@ describe('Natural Language Batch Instruction Parser (parseBatchInstructions)', (
     expect(res.plan?.parts[1]?.startTimeSeconds).toBe(40);
   });
 
+  it('correctly prioritizes explicit ranges when prefixed with "2 parts" (e.g. "2 parts 0:05-0:15, 0:25-0:35")', () => {
+    const res = parseBatchInstructions('2 parts 0:05-0:15, 0:25-0:35');
+    expect(res.isBatch).toBe(true);
+    expect(res.plan?.type).toBe('ranges');
+    expect(res.plan?.totalParts).toBe(2);
+    expect(res.plan?.parts[0]?.startTimeSeconds).toBe(5);
+    expect(res.plan?.parts[0]?.durationSeconds).toBe(10);
+    expect(res.plan?.parts[0]?.endTimeSeconds).toBe(15);
+    expect(res.plan?.parts[1]?.startTimeSeconds).toBe(25);
+    expect(res.plan?.parts[1]?.durationSeconds).toBe(10);
+    expect(res.plan?.parts[1]?.endTimeSeconds).toBe(35);
+  });
+
   it('enforces early rejection on excessive parts: "10 parts 15s"', () => {
     const res = parseBatchInstructions('10 parts 15s');
     expect(res.isBatch).toBe(true);
