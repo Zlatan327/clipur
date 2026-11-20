@@ -28,7 +28,7 @@ export interface ParseResult {
   parserUsed?: 'deterministic' | 'llm' | 'default';
 }
 
-/** Parses timestamp strings into total seconds. Supports "01:23:45", "12:34", "1h2m3s", "45s", "120". */
+/** Parses timestamp strings into total seconds. Supports "01:23:45", "12:34", "1h2m3s", "45s", "10secs", "120". */
 export function parseTimestampToSeconds(input: string): number | null {
   const trimmed = input.trim().toLowerCase();
   if (!trimmed) return null;
@@ -49,8 +49,9 @@ export function parseTimestampToSeconds(input: string): number | null {
     return null;
   }
 
-  // Format: 1h20m30s / 2m15s / 45s
-  const hmsRegex = /^(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*(?:(\d+)\s*s)?$/;
+  // Format: 1h20m30s / 2m15s / 45s / 10secs / 10sec / 10second / 10seconds
+  const hmsRegex =
+    /^(?:(\d+)\s*(?:h|hr|hrs|hours?))?\s*(?:(\d+)\s*(?:m|min|mins|minutes?))?\s*(?:(\d+)\s*(?:s|sec|secs|seconds?))?$/;
   const hmsMatch = trimmed.match(hmsRegex);
   if (hmsMatch && (hmsMatch[1] || hmsMatch[2] || hmsMatch[3])) {
     const hours = hmsMatch[1] ? parseInt(hmsMatch[1], 10) : 0;
@@ -128,8 +129,13 @@ export function parseDeterministic(
   }
 
   // Remove the URL from the text to isolate instructions
-  const textWithoutUrl = text.replace(validatedUrl, '').trim();
+  let textWithoutUrl = text.replace(validatedUrl, '').trim();
   const quality = extractQuality(textWithoutUrl);
+
+  // Remove quality tokens from instruction text so they don't get mixed with times
+  textWithoutUrl = textWithoutUrl
+    .replace(/\b(?:best|1080p|720p|480p|360p|max|highest)\b/gi, '')
+    .trim();
 
   // If there are no additional instructions, use defaults
   if (!textWithoutUrl) {
@@ -142,8 +148,15 @@ export function parseDeterministic(
     };
   }
 
-  // Pattern: "from <start> for <duration>"
-  const fromForMatch = textWithoutUrl.match(
+  // Normalize multi-word units like "10 secs", "10 seconds", "5 mins", "1 hour" into "10s", "5m", "1h"
+  const normalized = textWithoutUrl
+    .replace(/(\d+)\s*(?:secs?|seconds?)\b/gi, '$1s')
+    .replace(/(\d+)\s*(?:mins?|minutes?)\b/gi, '$1m')
+    .replace(/(\d+)\s*(?:hrs?|hours?)\b/gi, '$1h')
+    .trim();
+
+  // 1. Pattern: "from <start> for <duration>" or "start <start> duration <duration>"
+  const fromForMatch = normalized.match(
     /(?:from|start(?:ing)?\s*(?:at)?)\s*([\d:hms]+)\s*(?:for|duration|length)?\s*([\d:hms]+)?/i,
   );
   if (fromForMatch) {
@@ -164,9 +177,101 @@ export function parseDeterministic(
     }
   }
 
-  // Pattern: "<start> <duration>" e.g. "0:30 15s" or "10 20"
-  const tokens = textWithoutUrl.split(/\s+/).filter((t) => t.length > 0);
-  if (tokens.length >= 1) {
+  // 2. Pattern: "<duration> from <start>" or "<duration> at <start>" e.g. "10s at 1:20"
+  const durAtStartMatch = normalized.match(
+    /^([\d:hms]+)\s*(?:at|from|start(?:ing)?\s*(?:at)?)\s*([\d:hms]+)/i,
+  );
+  if (durAtStartMatch && durAtStartMatch[1] && durAtStartMatch[2]) {
+    const dur = parseTimestampToSeconds(durAtStartMatch[1]);
+    const start = parseTimestampToSeconds(durAtStartMatch[2]);
+    if (dur !== null && start !== null) {
+      return {
+        sourceUrl: validatedUrl,
+        platform,
+        startTimeSeconds: start,
+        durationSeconds: Math.min(Math.max(dur, 5), 60),
+        quality,
+      };
+    }
+  }
+
+  // 3. Pattern: explicit duration only e.g. "for 10s", "duration 15s", "length 20s"
+  const explicitDurationMatch = normalized.match(/(?:for|duration|length)\s*([\d:hms]+)/i);
+  if (explicitDurationMatch && explicitDurationMatch[1]) {
+    const dur = parseTimestampToSeconds(explicitDurationMatch[1]);
+    if (dur !== null) {
+      return {
+        sourceUrl: validatedUrl,
+        platform,
+        startTimeSeconds: urlTimestampSeconds,
+        durationSeconds: Math.min(Math.max(dur, 5), 60),
+        quality,
+      };
+    }
+  }
+
+  // 4. Token-based matching: split by whitespace
+  const tokens = normalized.split(/\s+/).filter((t) => t.length > 0);
+
+  // Case: Single token e.g. "10s", "1:20", "45", "10secs"
+  if (tokens.length === 1) {
+    const token = tokens[0]!;
+
+    // If it contains a colon e.g. "1:20" or "0:30", it's a start timestamp
+    if (token.includes(':')) {
+      const parsedStart = parseTimestampToSeconds(token);
+      if (parsedStart !== null) {
+        return {
+          sourceUrl: validatedUrl,
+          platform,
+          startTimeSeconds: parsedStart,
+          durationSeconds: 30,
+          quality,
+        };
+      }
+    }
+
+    // If it ends with 's' or has explicit second/minute unit (e.g. "10s", "45s", "1m")
+    if (token.endsWith('s') || token.endsWith('m') || token.endsWith('h')) {
+      const parsedVal = parseTimestampToSeconds(token);
+      if (parsedVal !== null) {
+        // Single duration specification: clips for N seconds from urlTimestampSeconds
+        return {
+          sourceUrl: validatedUrl,
+          platform,
+          startTimeSeconds: urlTimestampSeconds,
+          durationSeconds: Math.min(Math.max(parsedVal, 5), 60),
+          quality,
+        };
+      }
+    }
+
+    // Raw number without unit: e.g. "15" -> treat as duration if <= 60, otherwise start
+    const numeric = Number(token);
+    if (!isNaN(numeric) && numeric >= 0) {
+      if (numeric <= 60 && urlTimestampSeconds === 0) {
+        // User typed e.g. "<url> 15" -> 15 second clip
+        return {
+          sourceUrl: validatedUrl,
+          platform,
+          startTimeSeconds: 0,
+          durationSeconds: Math.min(Math.max(numeric, 5), 60),
+          quality,
+        };
+      } else {
+        return {
+          sourceUrl: validatedUrl,
+          platform,
+          startTimeSeconds: Math.floor(numeric),
+          durationSeconds: 30,
+          quality,
+        };
+      }
+    }
+  }
+
+  // Case: Two or more tokens e.g. "0:30 15s", "10 20", "1:20 30"
+  if (tokens.length >= 2) {
     const firstToken = tokens[0];
     const secondToken = tokens[1];
 

@@ -184,6 +184,52 @@ describe('Deterministic Message Parser', () => {
     expect(res?.startTimeSeconds).toBe(10);
     expect(res?.durationSeconds).toBe(20);
   });
+
+  it('correctly parses duration-only specifications (10s, 10secs, 10 secs, for 15s)', () => {
+    // 10secs without space
+    const res1 = parseDeterministic(`${vodUrl} 10secs`, vodUrl, 'twitch');
+    expect(res1?.startTimeSeconds).toBe(0);
+    expect(res1?.durationSeconds).toBe(10);
+
+    // 10 secs with space
+    const res2 = parseDeterministic(`${kickUrl} 10 secs`, kickUrl, 'kick');
+    expect(res2?.startTimeSeconds).toBe(0);
+    expect(res2?.durationSeconds).toBe(10);
+
+    // 10s short form
+    const res3 = parseDeterministic(`${vodUrl} 10s`, vodUrl, 'twitch');
+    expect(res3?.startTimeSeconds).toBe(0);
+    expect(res3?.durationSeconds).toBe(10);
+
+    // for 15s / for 15 secs
+    const res4 = parseDeterministic(`${vodUrl} for 15 secs`, vodUrl, 'twitch');
+    expect(res4?.startTimeSeconds).toBe(0);
+    expect(res4?.durationSeconds).toBe(15);
+
+    // duration 25s
+    const res5 = parseDeterministic(`${vodUrl} duration 25s`, vodUrl, 'twitch');
+    expect(res5?.startTimeSeconds).toBe(0);
+    expect(res5?.durationSeconds).toBe(25);
+  });
+
+  it('correctly parses single start timestamp (1:20 -> start 80s, duration 30s)', () => {
+    const res = parseDeterministic(`${vodUrl} 1:20`, vodUrl, 'twitch');
+    expect(res?.startTimeSeconds).toBe(80);
+    expect(res?.durationSeconds).toBe(30);
+  });
+
+  it('correctly parses duration with start timestamp in reverse (10s at 1:20)', () => {
+    const res = parseDeterministic(`${vodUrl} 10s at 1:20`, vodUrl, 'twitch');
+    expect(res?.startTimeSeconds).toBe(80);
+    expect(res?.durationSeconds).toBe(10);
+  });
+
+  it('correctly parses duration-only combined with quality preset', () => {
+    const res = parseDeterministic(`${vodUrl} 10secs 480p`, vodUrl, 'twitch');
+    expect(res?.startTimeSeconds).toBe(0);
+    expect(res?.durationSeconds).toBe(10);
+    expect(res?.quality).toBe('480p');
+  });
 });
 
 describe('Full parseMessage Pipeline', () => {
