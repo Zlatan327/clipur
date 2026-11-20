@@ -1,19 +1,22 @@
 /**
  * Job schema and type definitions for Clipur.
  *
- * Enforces strict typing and validation bounds across the application:
- * - Domain must strictly be Twitch (clips.twitch.tv, twitch.tv, m.twitch.tv).
- * - Start time must be non-negative.
- * - Duration capped between 5s and 60s.
- * - Quality limited to safe, manageable presets (default: 720p).
+ * Implements Phase 1 through Phase 6:
+ * - Multi-platform support: Twitch, Kick, and YouTube.
+ * - Strict domain allow-lists to prevent SSRF and arbitrary command/URL injection.
+ * - Bounded clipping parameters (duration: 5s-60s, non-negative start time).
+ * - Safe quality presets (best, 720p, 480p, 360p).
  */
 
 import { z } from 'zod';
 
+export const PlatformSchema = z.enum(['twitch', 'kick', 'youtube']);
+export type Platform = z.infer<typeof PlatformSchema>;
+
 export const QualityPresetSchema = z.enum(['best', '720p', '480p', '360p']).default('720p');
 export type QualityPreset = z.infer<typeof QualityPresetSchema>;
 
-export const UrlTypeSchema = z.enum(['clip', 'vod']);
+export const UrlTypeSchema = z.enum(['clip', 'vod', 'video', 'short']);
 export type UrlType = z.infer<typeof UrlTypeSchema>;
 
 export const JobStatusSchema = z.enum([
@@ -26,7 +29,7 @@ export const JobStatusSchema = z.enum([
 ]);
 export type JobStatus = z.infer<typeof JobStatusSchema>;
 
-/** Allowed Twitch domains to prevent SSRF and arbitrary URL injection. */
+/** Allowed domains to prevent SSRF and arbitrary URL injection. */
 export const ALLOWED_TWITCH_HOSTS = [
   'clips.twitch.tv',
   'twitch.tv',
@@ -34,43 +37,109 @@ export const ALLOWED_TWITCH_HOSTS = [
   'm.twitch.tv',
 ] as const;
 
-/** Validate and normalize Twitch URLs. */
-export function validateTwitchUrl(rawUrl: string): {
+export const ALLOWED_KICK_HOSTS = ['kick.com', 'www.kick.com'] as const;
+
+export const ALLOWED_YOUTUBE_HOSTS = [
+  'youtube.com',
+  'www.youtube.com',
+  'm.youtube.com',
+  'youtu.be',
+] as const;
+
+export const ALLOWED_ALL_HOSTS = [
+  ...ALLOWED_TWITCH_HOSTS,
+  ...ALLOWED_KICK_HOSTS,
+  ...ALLOWED_YOUTUBE_HOSTS,
+] as const;
+
+export interface ValidatedMediaInfo {
   valid: boolean;
   url?: string;
+  platform?: Platform;
   type?: UrlType;
-} {
+}
+
+/** Validate and normalize media URLs across Twitch, Kick, and YouTube. */
+export function validateMediaUrl(rawUrl: string): ValidatedMediaInfo {
   try {
-    const parsed = new URL(rawUrl);
+    const parsed = new URL(rawUrl.startsWith('http') ? rawUrl : `https://${rawUrl}`);
     const hostname = parsed.hostname.toLowerCase();
 
-    const isAllowedHost = ALLOWED_TWITCH_HOSTS.some(
-      (allowed) => hostname === allowed || hostname.endsWith(`.${allowed}`),
-    );
-    if (!isAllowedHost) {
-      return { valid: false };
-    }
-
-    // Protocol must be https or http
+    // Protocol check
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
       return { valid: false };
     }
 
-    const pathname = parsed.pathname;
+    // 1. Twitch Validation
+    const isTwitch = ALLOWED_TWITCH_HOSTS.some((h) => hostname === h || hostname.endsWith(`.${h}`));
+    if (isTwitch) {
+      const pathname = parsed.pathname;
 
-    // clips.twitch.tv/<clipId>
-    if (hostname.includes('clips.twitch.tv') && pathname.length > 1) {
-      return { valid: true, url: parsed.toString(), type: 'clip' };
+      // clips.twitch.tv/<clipId>
+      if (hostname.includes('clips.twitch.tv') && pathname.length > 1) {
+        return { valid: true, url: parsed.toString(), platform: 'twitch', type: 'clip' };
+      }
+
+      // twitch.tv/<channel>/clip/<clipId>
+      if (pathname.includes('/clip/') && pathname.length > 6) {
+        return { valid: true, url: parsed.toString(), platform: 'twitch', type: 'clip' };
+      }
+
+      // twitch.tv/videos/<vodId>, twitch.tv/<channel>/v/<vodId>, twitch.tv/v/<vodId>
+      if (/(?:\/videos\/|\/video\/|\/v\/)\d+/.test(pathname)) {
+        return { valid: true, url: parsed.toString(), platform: 'twitch', type: 'vod' };
+      }
+
+      return { valid: false };
     }
 
-    // twitch.tv/<channel>/clip/<clipId>
-    if (pathname.includes('/clip/') && pathname.length > 6) {
-      return { valid: true, url: parsed.toString(), type: 'clip' };
+    // 2. Kick Validation
+    const isKick = ALLOWED_KICK_HOSTS.some((h) => hostname === h || hostname.endsWith(`.${h}`));
+    if (isKick) {
+      const pathname = parsed.pathname;
+      const search = parsed.search;
+
+      // kick.com/<channel>/clips/clip_<id> or kick.com/<channel>?clip=clip_<id>
+      if (pathname.includes('/clips/') || search.includes('clip=')) {
+        return { valid: true, url: parsed.toString(), platform: 'kick', type: 'clip' };
+      }
+
+      // kick.com/<channel>/videos/<id> or kick.com/video/<id>
+      if (pathname.includes('/videos/') || pathname.startsWith('/video/')) {
+        return { valid: true, url: parsed.toString(), platform: 'kick', type: 'vod' };
+      }
+
+      return { valid: false };
     }
 
-    // twitch.tv/videos/<vodId>, twitch.tv/<channel>/v/<vodId>, twitch.tv/v/<vodId>
-    if (/(?:\/videos\/|\/video\/|\/v\/)\d+/.test(pathname)) {
-      return { valid: true, url: parsed.toString(), type: 'vod' };
+    // 3. YouTube Validation
+    const isYouTube = ALLOWED_YOUTUBE_HOSTS.some(
+      (h) => hostname === h || hostname.endsWith(`.${h}`),
+    );
+    if (isYouTube) {
+      const pathname = parsed.pathname;
+
+      // youtu.be/<id>
+      if (hostname === 'youtu.be' && pathname.length > 1) {
+        return { valid: true, url: parsed.toString(), platform: 'youtube', type: 'video' };
+      }
+
+      // youtube.com/shorts/<id>
+      if (pathname.startsWith('/shorts/') && pathname.length > 8) {
+        return { valid: true, url: parsed.toString(), platform: 'youtube', type: 'short' };
+      }
+
+      // youtube.com/clip/<id>
+      if (pathname.startsWith('/clip/') && pathname.length > 6) {
+        return { valid: true, url: parsed.toString(), platform: 'youtube', type: 'clip' };
+      }
+
+      // youtube.com/watch?v=<id>
+      if (pathname === '/watch' && parsed.searchParams.has('v')) {
+        return { valid: true, url: parsed.toString(), platform: 'youtube', type: 'video' };
+      }
+
+      return { valid: false };
     }
 
     return { valid: false };
@@ -79,14 +148,28 @@ export function validateTwitchUrl(rawUrl: string): {
   }
 }
 
+/** Backward compatibility helper for Twitch-only URL validation. */
+export function validateTwitchUrl(rawUrl: string): {
+  valid: boolean;
+  url?: string;
+  type?: UrlType;
+} {
+  const result = validateMediaUrl(rawUrl);
+  if (result.valid && result.platform === 'twitch') {
+    return { valid: true, url: result.url, type: result.type };
+  }
+  return { valid: false };
+}
+
 /** Schema for user clip request input */
 export const ClipRequestSchema = z.object({
   sourceUrl: z
     .string()
     .url()
-    .refine((url) => validateTwitchUrl(url).valid, {
-      message: 'Source URL must be a valid Twitch clip or VOD link.',
+    .refine((url) => validateMediaUrl(url).valid, {
+      message: 'Source URL must be a valid Twitch, Kick, or YouTube link.',
     }),
+  platform: PlatformSchema.default('twitch'),
   startTimeSeconds: z.number().min(0, 'Start time cannot be negative.').default(0),
   durationSeconds: z
     .number()
@@ -109,6 +192,7 @@ export const ClipJobSchema = z.object({
   userId: z.number(),
   chatId: z.number(),
   sourceUrl: z.string(),
+  platform: PlatformSchema.default('twitch'),
   urlType: UrlTypeSchema,
   startTimeSeconds: z.number().min(0),
   durationSeconds: z.number().min(5).max(60),

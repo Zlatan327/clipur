@@ -33,8 +33,14 @@ async function testClipToken(slug: string): Promise<void> {
   if (data.data?.clip) {
     const clip = data.data.clip;
     const token = clip.playbackAccessToken;
-    const quality720 = clip.videoQualities.find((q: any) => q.quality === '720') || clip.videoQualities[0];
-    const streamUrl = quality720.sourceURL + '?sig=' + token.signature + '&token=' + encodeURIComponent(token.value);
+    const quality720 =
+      clip.videoQualities.find((q: any) => q.quality === '720') || clip.videoQualities[0];
+    const streamUrl =
+      quality720.sourceURL +
+      '?sig=' +
+      token.signature +
+      '&token=' +
+      encodeURIComponent(token.value);
     console.log('\nTesting direct stream fetch from:', streamUrl);
     const streamRes = await fetch(streamUrl);
     console.log('Stream HTTP Status:', streamRes.status);

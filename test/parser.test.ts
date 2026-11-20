@@ -5,9 +5,9 @@ import {
   parseDeterministic,
   parseMessage,
 } from '../src/parser.js';
-import { validateTwitchUrl } from '../src/schema.js';
+import { validateTwitchUrl, validateMediaUrl } from '../src/schema.js';
 
-describe('Twitch URL Validation & SSRF Prevention', () => {
+describe('Multi-Platform URL Validation & SSRF Prevention', () => {
   it('accepts standard Twitch clip URLs', () => {
     expect(
       validateTwitchUrl('https://clips.twitch.tv/AlertWimpyDogeBCouch-u7VJ1kXWw72CzBhk').valid,
@@ -33,16 +33,53 @@ describe('Twitch URL Validation & SSRF Prevention', () => {
     expect(res3.type).toBe('vod');
   });
 
-  it('rejects non-Twitch domains (SSRF protection)', () => {
-    expect(validateTwitchUrl('https://youtube.com/watch?v=12345').valid).toBe(false);
-    expect(validateTwitchUrl('https://kick.com/streamer').valid).toBe(false);
-    expect(validateTwitchUrl('https://evil-twitch.tv/clip/123').valid).toBe(false);
-    expect(validateTwitchUrl('https://clips.twitch.tv.attacker.com/abc').valid).toBe(false);
+  it('accepts Kick clip and VOD URLs', () => {
+    const clip1 = validateMediaUrl('https://kick.com/xqc/clips/clip_01M7KECPEW9P1Y63PHKN8KZ0W8');
+    expect(clip1.valid).toBe(true);
+    expect(clip1.platform).toBe('kick');
+    expect(clip1.type).toBe('clip');
+
+    const clip2 = validateMediaUrl('https://kick.com/xqc?clip=clip_01M7KECPEW9P1Y63PHKN8KZ0W8');
+    expect(clip2.valid).toBe(true);
+    expect(clip2.platform).toBe('kick');
+    expect(clip2.type).toBe('clip');
+
+    const vod1 = validateMediaUrl(
+      'https://kick.com/xqc/videos/01a1f59e-bb58-7ee4-a5ad-0a97dc718b1a',
+    );
+    expect(vod1.valid).toBe(true);
+    expect(vod1.platform).toBe('kick');
+    expect(vod1.type).toBe('vod');
+  });
+
+  it('accepts YouTube video, short, and clip URLs', () => {
+    const yt1 = validateMediaUrl('https://www.youtube.com/watch?v=jNQXAC9IVRw');
+    expect(yt1.valid).toBe(true);
+    expect(yt1.platform).toBe('youtube');
+    expect(yt1.type).toBe('video');
+
+    const yt2 = validateMediaUrl('https://youtu.be/jNQXAC9IVRw');
+    expect(yt2.valid).toBe(true);
+    expect(yt2.platform).toBe('youtube');
+    expect(yt2.type).toBe('video');
+
+    const ytShort = validateMediaUrl('https://www.youtube.com/shorts/abcd1234efg');
+    expect(ytShort.valid).toBe(true);
+    expect(ytShort.platform).toBe('youtube');
+    expect(ytShort.type).toBe('short');
+  });
+
+  it('rejects unsupported domains (SSRF protection)', () => {
+    expect(validateMediaUrl('https://facebook.com/video/123').valid).toBe(false);
+    expect(validateMediaUrl('https://tiktok.com/@user/video/123').valid).toBe(false);
+    expect(validateMediaUrl('https://evil-twitch.tv/clip/123').valid).toBe(false);
+    expect(validateMediaUrl('https://clips.twitch.tv.attacker.com/abc').valid).toBe(false);
+    expect(validateMediaUrl('https://kick.com.attacker.com/clip_123').valid).toBe(false);
   });
 
   it('rejects non-HTTP protocols', () => {
-    expect(validateTwitchUrl('file:///etc/passwd').valid).toBe(false);
-    expect(validateTwitchUrl('javascript:alert(1)').valid).toBe(false);
+    expect(validateMediaUrl('file:///etc/passwd').valid).toBe(false);
+    expect(validateMediaUrl('javascript:alert(1)').valid).toBe(false);
   });
 });
 
@@ -80,54 +117,72 @@ describe('URL Extraction (extractUrls)', () => {
     const urls = extractUrls('twitch.tv/kaicenat/v/2932305259\n\n30 secs');
     expect(urls).toEqual(['https://twitch.tv/kaicenat/v/2932305259']);
   });
+
+  it('extracts bare Kick and YouTube URLs without protocol', () => {
+    const kickUrls = extractUrls('kick.com/xqc/clips/clip_01M7KECPEW9P1Y63PHKN8KZ0W8 15s');
+    expect(kickUrls).toEqual(['https://kick.com/xqc/clips/clip_01M7KECPEW9P1Y63PHKN8KZ0W8']);
+
+    const ytUrls = extractUrls('youtu.be/jNQXAC9IVRw 10s');
+    expect(ytUrls).toEqual(['https://youtu.be/jNQXAC9IVRw']);
+  });
 });
 
 describe('Deterministic Message Parser', () => {
   const clipUrl = 'https://clips.twitch.tv/AlertWimpyDogeBCouch-u7VJ1kXWw72CzBhk';
   const vodUrl = 'https://www.twitch.tv/videos/2301982312';
+  const kickUrl = 'https://kick.com/xqc/clips/clip_01M7KECPEW9P1Y63PHKN8KZ0W8';
 
   it('handles bare clip URLs with safe defaults (0s start, 30s duration, 720p)', () => {
-    const result = parseDeterministic(clipUrl, clipUrl);
+    const result = parseDeterministic(clipUrl, clipUrl, 'twitch');
     expect(result).not.toBeNull();
     expect(result?.startTimeSeconds).toBe(0);
     expect(result?.durationSeconds).toBe(30);
     expect(result?.quality).toBe('720p');
+    expect(result?.platform).toBe('twitch');
   });
 
   it('extracts start time and duration: "0:30 15s"', () => {
-    const result = parseDeterministic(`${clipUrl} 0:30 15s`, clipUrl);
+    const result = parseDeterministic(`${clipUrl} 0:30 15s`, clipUrl, 'twitch');
     expect(result).not.toBeNull();
     expect(result?.startTimeSeconds).toBe(30);
     expect(result?.durationSeconds).toBe(15);
   });
 
   it('extracts "from 1:20 for 45s"', () => {
-    const result = parseDeterministic(`${vodUrl} from 1:20 for 45s`, vodUrl);
+    const result = parseDeterministic(`${vodUrl} from 1:20 for 45s`, vodUrl, 'twitch');
     expect(result).not.toBeNull();
     expect(result?.startTimeSeconds).toBe(80);
     expect(result?.durationSeconds).toBe(45);
   });
 
   it('enforces duration clamp (min 5s, max 60s)', () => {
-    const lowResult = parseDeterministic(`${clipUrl} from 0:10 for 2s`, clipUrl);
+    const lowResult = parseDeterministic(`${clipUrl} from 0:10 for 2s`, clipUrl, 'twitch');
     expect(lowResult?.durationSeconds).toBe(5);
 
-    const highResult = parseDeterministic(`${clipUrl} from 0:10 for 120s`, clipUrl);
+    const highResult = parseDeterministic(`${clipUrl} from 0:10 for 120s`, clipUrl, 'twitch');
     expect(highResult?.durationSeconds).toBe(60);
   });
 
   it('parses URL query timestamps ?t=1h2m3s', () => {
     const urlWithT = 'https://www.twitch.tv/videos/2301982312?t=1h2m3s';
-    const result = parseDeterministic(urlWithT, urlWithT);
+    const result = parseDeterministic(urlWithT, urlWithT, 'twitch');
     expect(result?.startTimeSeconds).toBe(3723);
   });
 
   it('extracts requested quality presets', () => {
-    const resultBest = parseDeterministic(`${clipUrl} 10 20 best`, clipUrl);
+    const resultBest = parseDeterministic(`${clipUrl} 10 20 best`, clipUrl, 'twitch');
     expect(resultBest?.quality).toBe('best');
 
-    const result480 = parseDeterministic(`${clipUrl} 10 20 480p`, clipUrl);
+    const result480 = parseDeterministic(`${clipUrl} 10 20 480p`, clipUrl, 'twitch');
     expect(result480?.quality).toBe('480p');
+  });
+
+  it('handles Kick clip URLs in deterministic parser', () => {
+    const res = parseDeterministic(`${kickUrl} from 0:10 for 20s`, kickUrl, 'kick');
+    expect(res).not.toBeNull();
+    expect(res?.platform).toBe('kick');
+    expect(res?.startTimeSeconds).toBe(10);
+    expect(res?.durationSeconds).toBe(20);
   });
 });
 
@@ -138,10 +193,10 @@ describe('Full parseMessage Pipeline', () => {
     expect(res.error).toContain('No link found');
   });
 
-  it('rejects messages with non-Twitch links', async () => {
-    const res = await parseMessage('check this out https://youtube.com/watch?v=123');
+  it('rejects messages with unsupported links', async () => {
+    const res = await parseMessage('check this out https://facebook.com/video/123');
     expect(res.success).toBe(false);
-    expect(res.error).toContain('only supports official Twitch links');
+    expect(res.error).toContain('supports official Twitch, Kick, and YouTube');
   });
 
   it('successfully parses valid Twitch clip message', async () => {
@@ -149,8 +204,29 @@ describe('Full parseMessage Pipeline', () => {
       'https://clips.twitch.tv/AlertWimpyDogeBCouch-u7VJ1kXWw72CzBhk 0:15 20s',
     );
     expect(res.success).toBe(true);
+    expect(res.platform).toBe('twitch');
     expect(res.urlType).toBe('clip');
     expect(res.request?.startTimeSeconds).toBe(15);
     expect(res.request?.durationSeconds).toBe(20);
+  });
+
+  it('successfully parses valid Kick clip message', async () => {
+    const res = await parseMessage(
+      'https://kick.com/xqc/clips/clip_01M7KECPEW9P1Y63PHKN8KZ0W8 0:05 15s',
+    );
+    expect(res.success).toBe(true);
+    expect(res.platform).toBe('kick');
+    expect(res.urlType).toBe('clip');
+    expect(res.request?.startTimeSeconds).toBe(5);
+    expect(res.request?.durationSeconds).toBe(15);
+  });
+
+  it('successfully parses valid YouTube video message', async () => {
+    const res = await parseMessage('https://www.youtube.com/watch?v=jNQXAC9IVRw 0:00 10s');
+    expect(res.success).toBe(true);
+    expect(res.platform).toBe('youtube');
+    expect(res.urlType).toBe('video');
+    expect(res.request?.startTimeSeconds).toBe(0);
+    expect(res.request?.durationSeconds).toBe(10);
   });
 });

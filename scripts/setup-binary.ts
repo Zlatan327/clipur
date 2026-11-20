@@ -12,9 +12,10 @@ async function downloadYtDlp() {
     return targetPath;
   }
 
-  const url = process.platform === 'win32'
-    ? 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe'
-    : 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp';
+  const url =
+    process.platform === 'win32'
+      ? 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe'
+      : 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp';
 
   console.log(`Downloading yt-dlp binary from ${url}...`);
   const response = await fetch(url);

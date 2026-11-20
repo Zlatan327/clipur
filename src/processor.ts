@@ -29,7 +29,7 @@ export async function processClipJob(jobId: string): Promise<void> {
 
   // Update status to downloading
   await store.updateJob(jobId, { status: 'downloading' });
-  logger.info('Processing job', { jobId, status: 'downloading' });
+  logger.info('Processing job', { jobId, status: 'downloading', platform: job.platform });
 
   const result = await downloadAndUploadMedia(
     job.id,
@@ -37,6 +37,7 @@ export async function processClipJob(jobId: string): Promise<void> {
     job.startTimeSeconds,
     job.durationSeconds,
     job.quality,
+    job.platform,
   );
 
   const bot = await getBot();
@@ -53,18 +54,27 @@ export async function processClipJob(jobId: string): Promise<void> {
       },
     });
 
-    logger.info('Job processed successfully', { jobId, blobUrl: result.blobUrl, sizeMb });
+    logger.info('Job processed successfully', {
+      jobId,
+      blobUrl: result.blobUrl,
+      sizeMb,
+      platform: job.platform,
+    });
 
     // Send completion message or video directly to user
     try {
+      const platformLabel =
+        job.platform === 'kick' ? 'Kick' : job.platform === 'youtube' ? 'YouTube' : 'Twitch';
+
       const keyboard = new InlineKeyboard()
         .url('⬇️ Download MP4', result.blobUrl)
-        .url('📺 Source on Twitch', job.sourceUrl);
+        .url(`📺 Source on ${platformLabel}`, job.sourceUrl);
 
       const captionHtml =
         `🎉 <b>Your Clip is Ready!</b>\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
         `🆔 <b>ID:</b> <code>${escapeHtml(job.id)}</code>\n` +
+        `📺 <b>Platform:</b> <code>${escapeHtml(platformLabel)}</code>\n` +
         `⏱️ <b>Duration:</b> <code>${result.durationSeconds || job.durationSeconds}s</code>\n` +
         `📦 <b>Size:</b> <code>${sizeMb} MB</code> | 🎚️ <code>${escapeHtml(job.quality)}</code>`;
 
@@ -117,7 +127,7 @@ export async function processClipJob(jobId: string): Promise<void> {
       errorReason,
     });
 
-    logger.warn('Job processing failed', { jobId, errorReason });
+    logger.warn('Job processing failed', { jobId, errorReason, platform: job.platform });
 
     // Send failure message to user in HTML
     try {
@@ -126,7 +136,7 @@ export async function processClipJob(jobId: string): Promise<void> {
         `━━━━━━━━━━━━━━━━━━━━\n` +
         `🆔 <b>Job ID:</b> <code>${escapeHtml(job.id)}</code>\n` +
         `⚠️ <b>Reason:</b> ${escapeHtml(errorReason)}\n\n` +
-        `Please check that the clip is public and try again.`;
+        `Please check that the link is public and try again.`;
 
       await bot.api.sendMessage(job.chatId, errorMessageHtml, { parse_mode: 'HTML' });
     } catch (err) {

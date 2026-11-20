@@ -1,8 +1,8 @@
 /**
  * Message Parser for Clipur.
  *
- * Implements a hybrid extraction pipeline:
- * 1. URL extraction & strict Twitch domain validation.
+ * Implements a hybrid extraction pipeline supporting Twitch, Kick, and YouTube:
+ * 1. URL extraction & strict domain validation (Twitch, Kick, YouTube).
  * 2. Deterministic regex fast-path for common patterns (e.g. "0:30 for 15s", "start 10 duration 20").
  * 3. Structured LLM fallback (Gemini) for natural language when an API key is available.
  * 4. Final Zod schema validation ensuring all constraints are strictly enforced.
@@ -13,7 +13,8 @@ import {
   ClipRequest,
   ClipRequestSchema,
   UrlType,
-  validateTwitchUrl,
+  Platform,
+  validateMediaUrl,
   QualityPreset,
 } from './schema.js';
 import { logger } from './logger.js';
@@ -21,6 +22,7 @@ import { logger } from './logger.js';
 export interface ParseResult {
   success: boolean;
   request?: ClipRequest;
+  platform?: Platform;
   urlType?: UrlType;
   error?: string;
   parserUsed?: 'deterministic' | 'llm' | 'default';
@@ -66,19 +68,19 @@ export function parseTimestampToSeconds(input: string): number | null {
   return null;
 }
 
-/** Extracts candidate URLs from message text, including bare Twitch domains without http(s). */
+/** Extracts candidate URLs from message text, including bare domains without http(s). */
 export function extractUrls(text: string): string[] {
   // 1. Matches standard http(s) URLs
   const urlRegex = /https?:\/\/[^\s<>"'{}|\\^`[\]]+/gi;
   const urls = text.match(urlRegex) || [];
   if (urls.length > 0) return urls;
 
-  // 2. Matches bare Twitch URLs without protocol (e.g. "twitch.tv/..." or "clips.twitch.tv/...")
-  const bareTwitchRegex =
-    /(?:^|\s)((?:clips\.twitch\.tv|twitch\.tv|www\.twitch\.tv|m\.twitch\.tv)\/[^\s<>"'{}|\\^`[\]]+)/gi;
+  // 2. Matches bare URLs for supported platforms
+  const bareRegex =
+    /(?:^|\s)((?:clips\.twitch\.tv|twitch\.tv|www\.twitch\.tv|m\.twitch\.tv|kick\.com|www\.kick\.com|youtube\.com|www\.youtube\.com|m\.youtube\.com|youtu\.be)\/[^\s<>"'{}|\\^`[\]]+)/gi;
   const bareMatches: string[] = [];
   let m;
-  while ((m = bareTwitchRegex.exec(text)) !== null) {
+  while ((m = bareRegex.exec(text)) !== null) {
     if (m[1]) {
       bareMatches.push(`https://${m[1]}`);
     }
@@ -103,19 +105,18 @@ export function extractQuality(text: string): QualityPreset {
 }
 
 /**
- * Deterministic parser for standard structured messages.
- * Matches:
- * - Bare URL
- * - URL + start + duration (e.g. "https://... 0:30 15s")
- * - URL + "from <start> for <duration>" (e.g. "https://... from 1:20 for 30s")
- * - URL + "start: <start> duration: <duration>"
+ * Deterministic parser for standard structured messages across platforms.
  */
-export function parseDeterministic(text: string, validatedUrl: string): ClipRequest | null {
-  // Check if URL has timestamp query param like ?t=1h2m3s or ?t=45s
+export function parseDeterministic(
+  text: string,
+  validatedUrl: string,
+  platform: Platform = 'twitch',
+): ClipRequest | null {
+  // Check if URL has timestamp query param like ?t=1h2m3s, ?t=45s, or ?start=30
   let urlTimestampSeconds = 0;
   try {
     const parsedUrl = new URL(validatedUrl);
-    const tParam = parsedUrl.searchParams.get('t');
+    const tParam = parsedUrl.searchParams.get('t') || parsedUrl.searchParams.get('start');
     if (tParam) {
       const parsedSeconds = parseTimestampToSeconds(tParam);
       if (parsedSeconds !== null && parsedSeconds >= 0) {
@@ -134,6 +135,7 @@ export function parseDeterministic(text: string, validatedUrl: string): ClipRequ
   if (!textWithoutUrl) {
     return {
       sourceUrl: validatedUrl,
+      platform,
       startTimeSeconds: urlTimestampSeconds,
       durationSeconds: 30,
       quality,
@@ -154,6 +156,7 @@ export function parseDeterministic(text: string, validatedUrl: string): ClipRequ
     if (start !== null) {
       return {
         sourceUrl: validatedUrl,
+        platform,
         startTimeSeconds: start,
         durationSeconds: duration !== null ? Math.min(Math.max(duration, 5), 60) : 30,
         quality,
@@ -179,6 +182,7 @@ export function parseDeterministic(text: string, validatedUrl: string): ClipRequ
         }
         return {
           sourceUrl: validatedUrl,
+          platform,
           startTimeSeconds: parsedStart,
           durationSeconds: parsedDuration,
           quality,
@@ -197,6 +201,7 @@ export function parseDeterministic(text: string, validatedUrl: string): ClipRequ
 export async function parseWithLLM(
   text: string,
   validatedUrl: string,
+  platform: Platform,
   apiKey: string,
 ): Promise<ClipRequest | null> {
   try {
@@ -204,7 +209,8 @@ export async function parseWithLLM(
 
     const prompt = `Extract clipping parameters from this user request:
 User Message: "${text}"
-Validated Twitch URL: "${validatedUrl}"
+Validated Media URL: "${validatedUrl}"
+Platform: "${platform}"
 
 Rules:
 - startTimeSeconds: Start offset in seconds (non-negative number). If not specified or if it's a clip, use 0.
@@ -245,6 +251,7 @@ Rules:
 
     return {
       sourceUrl: validatedUrl,
+      platform,
       startTimeSeconds:
         typeof rawJson['startTimeSeconds'] === 'number' ? rawJson['startTimeSeconds'] : 0,
       durationSeconds:
@@ -272,32 +279,38 @@ export async function parseMessage(text: string, geminiApiKey?: string): Promise
     return {
       success: false,
       error:
-        '❌ No link found. Please send a Twitch clip or VOD link (e.g. https://clips.twitch.tv/...).',
+        '❌ No link found. Please send a Twitch, Kick, or YouTube link (e.g. https://clips.twitch.tv/... or https://kick.com/.../clips/...).',
     };
   }
 
-  // 2. Validate Twitch URL against security allowlist
-  let validatedUrlInfo: { valid: boolean; url?: string; type?: UrlType } = { valid: false };
+  // 2. Validate URL against security allowlist across platforms
+  let validatedInfo: { valid: boolean; url?: string; platform?: Platform; type?: UrlType } = {
+    valid: false,
+  };
   for (const url of rawUrls) {
-    const res = validateTwitchUrl(url);
-    if (res.valid && res.url && res.type) {
-      validatedUrlInfo = res;
+    const res = validateMediaUrl(url);
+    if (res.valid && res.url && res.platform && res.type) {
+      validatedInfo = res;
       break;
     }
   }
 
-  if (!validatedUrlInfo.valid || !validatedUrlInfo.url || !validatedUrlInfo.type) {
+  if (
+    !validatedInfo.valid ||
+    !validatedInfo.url ||
+    !validatedInfo.platform ||
+    !validatedInfo.type
+  ) {
     return {
       success: false,
-      error:
-        '❌ Invalid URL. Clipur only supports official Twitch links (clips.twitch.tv or twitch.tv/videos/...).',
+      error: '❌ Invalid URL. Clipur supports official Twitch, Kick, and YouTube links.',
     };
   }
 
-  const { url: validUrl, type: urlType } = validatedUrlInfo;
+  const { url: validUrl, platform, type: urlType } = validatedInfo;
 
   // 3. Try deterministic parser first (fast-path)
-  const deterministicCandidate = parseDeterministic(text, validUrl);
+  const deterministicCandidate = parseDeterministic(text, validUrl, platform);
   let rawRequest: ClipRequest | null = deterministicCandidate;
   let parserUsed: 'deterministic' | 'llm' | 'default' = deterministicCandidate
     ? 'deterministic'
@@ -306,7 +319,7 @@ export async function parseMessage(text: string, geminiApiKey?: string): Promise
   // 4. If deterministic parser did not match structured tokens and LLM is available, use LLM
   const remainingText = text.replace(validUrl, '').trim();
   if (!deterministicCandidate && remainingText && geminiApiKey) {
-    const llmCandidate = await parseWithLLM(text, validUrl, geminiApiKey);
+    const llmCandidate = await parseWithLLM(text, validUrl, platform, geminiApiKey);
     if (llmCandidate) {
       rawRequest = llmCandidate;
       parserUsed = 'llm';
@@ -317,6 +330,7 @@ export async function parseMessage(text: string, geminiApiKey?: string): Promise
   if (!rawRequest) {
     rawRequest = {
       sourceUrl: validUrl,
+      platform,
       startTimeSeconds: 0,
       durationSeconds: 30,
       quality: '720p',
@@ -337,6 +351,7 @@ export async function parseMessage(text: string, geminiApiKey?: string): Promise
   return {
     success: true,
     request: validationResult.data,
+    platform,
     urlType,
     parserUsed,
   };

@@ -17,9 +17,10 @@ async function main(): Promise<void> {
   if (result.ok) {
     const info = result.result;
     // Redact the secret from the URL in output.
-    const displayUrl = typeof info.url === 'string'
-      ? info.url.replace(config.webhookSecret, '[REDACTED]')
-      : '(not set)';
+    const displayUrl =
+      typeof info.url === 'string'
+        ? info.url.replace(config.webhookSecret, '[REDACTED]')
+        : '(not set)';
 
     process.stdout.write(`Webhook info:\n`);
     process.stdout.write(`  URL: ${displayUrl}\n`);
