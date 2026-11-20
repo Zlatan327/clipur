@@ -17,15 +17,18 @@ import {
   validateMediaUrl,
   QualityPreset,
 } from './schema.js';
+import { BatchPlan, parseBatchInstructions } from './batch.js';
 import { logger } from './logger.js';
 
 export interface ParseResult {
   success: boolean;
+  isBatch?: boolean;
+  batchPlan?: BatchPlan;
   request?: ClipRequest;
   platform?: Platform;
   urlType?: UrlType;
   error?: string;
-  parserUsed?: 'deterministic' | 'llm' | 'default';
+  parserUsed?: 'deterministic' | 'llm' | 'default' | 'batch';
 }
 
 /** Parses timestamp strings into total seconds. Supports "01:23:45", "12:34", "1h2m3s", "45s", "10secs", "120". */
@@ -414,15 +417,50 @@ export async function parseMessage(text: string, geminiApiKey?: string): Promise
 
   const { url: validUrl, platform, type: urlType } = validatedInfo;
 
-  // 3. Try deterministic parser first (fast-path)
+  // Extract URL timestamp query param like ?t=1h2m3s
+  let urlTimestampSeconds = 0;
+  try {
+    const parsedUrl = new URL(validUrl);
+    const tParam = parsedUrl.searchParams.get('t') || parsedUrl.searchParams.get('start');
+    if (tParam) {
+      const parsed = parseTimestampToSeconds(tParam);
+      if (parsed !== null && parsed >= 0) urlTimestampSeconds = parsed;
+    }
+  } catch {
+    // Ignore URL parse error
+  }
+
+  const remainingText = text.replace(validUrl, '').trim();
+
+  // 3. Check for Batch / Series Request (Phase 7)
+  const batchResult = parseBatchInstructions(remainingText, urlTimestampSeconds);
+  if (batchResult.isBatch) {
+    if (batchResult.error) {
+      return {
+        success: false,
+        error: `❌ ${batchResult.error}`,
+      };
+    }
+    if (batchResult.plan) {
+      return {
+        success: true,
+        isBatch: true,
+        batchPlan: batchResult.plan,
+        platform,
+        urlType,
+        parserUsed: 'batch',
+      };
+    }
+  }
+
+  // 4. Try deterministic parser first (fast-path)
   const deterministicCandidate = parseDeterministic(text, validUrl, platform);
   let rawRequest: ClipRequest | null = deterministicCandidate;
-  let parserUsed: 'deterministic' | 'llm' | 'default' = deterministicCandidate
+  let parserUsed: 'deterministic' | 'llm' | 'default' | 'batch' = deterministicCandidate
     ? 'deterministic'
     : 'default';
 
-  // 4. If deterministic parser did not match structured tokens and LLM is available, use LLM
-  const remainingText = text.replace(validUrl, '').trim();
+  // 5. If deterministic parser did not match structured tokens and LLM is available, use LLM
   if (!deterministicCandidate && remainingText && geminiApiKey) {
     const llmCandidate = await parseWithLLM(text, validUrl, platform, geminiApiKey);
     if (llmCandidate) {
@@ -431,7 +469,7 @@ export async function parseMessage(text: string, geminiApiKey?: string): Promise
     }
   }
 
-  // 5. If still no candidate, fallback to standard defaults
+  // 6. If still no candidate, fallback to standard defaults
   if (!rawRequest) {
     rawRequest = {
       sourceUrl: validUrl,

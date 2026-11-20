@@ -14,10 +14,11 @@ import crypto from 'crypto';
 import { waitUntil } from '@vercel/functions';
 import { getConfig } from './config.js';
 import { logger } from './logger.js';
-import { parseMessage } from './parser.js';
+import { parseMessage, extractUrls } from './parser.js';
 import { getJobStore } from './storage.js';
-import { ClipJob } from './schema.js';
+import { ClipJob, BatchJob } from './schema.js';
 import { processClipJob, escapeHtml } from './processor.js';
+import { processBatchJob } from './batchProcessor.js';
 
 let _bot: Bot | null = null;
 let _initPromise: Promise<void> | null = null;
@@ -55,16 +56,17 @@ export async function getBot(): Promise<Bot> {
     await ctx.reply(
       '👋 <b>Welcome to Clipur!</b>\n\n' +
         'Send me any <b>Twitch</b>, <b>Kick</b>, or <b>YouTube</b> link with your clipping requirements.\n\n' +
-        '<b>Examples:</b>\n' +
+        '<b>Single Clip Examples:</b>\n' +
         '• <code>https://clips.twitch.tv/...</code>\n' +
-        '• <code>https://kick.com/xqc/clips/clip_...</code>\n' +
-        '• <code>https://youtube.com/watch?v=...</code>\n' +
-        '• <code>https://twitch.tv/videos/... 14:30 20s</code>\n' +
-        '• <code>https://twitch.tv/videos/... from 1:20 for 30s 720p</code>\n' +
-        '• Natural language: <i>"Clip from 0:45 for 15s in best quality https://..."</i>\n\n' +
+        '• <code>https://kick.com/.../videos/... 10secs</code>\n' +
+        '• <code>https://twitch.tv/videos/... from 1:20 for 30s 720p</code>\n\n' +
+        '<b>Batch & Series Examples (Phase 7):</b>\n' +
+        '• <code>https://twitch.tv/videos/... 3 parts 15s</code>\n' +
+        '• <code>https://kick.com/.../videos/... 0:10-0:25, 0:40-0:55</code>\n' +
+        '• <code>https://twitch.tv/videos/... from 1:00 split 3 parts 10s</code>\n\n' +
         '<b>Commands:</b>\n' +
         '• /capabilities - View platform support matrix\n' +
-        '• /status <code>&lt;jobId&gt;</code> - Check clip status',
+        '• /status <code>&lt;jobId&gt;</code> - Check clip or batch status',
       { parse_mode: 'HTML' },
     );
   });
@@ -82,8 +84,13 @@ export async function getBot(): Promise<Bot> {
         '• Fast in-memory pure-JS transmuxing\n\n' +
         '🔴 <b>YouTube:</b> Beta Support\n' +
         '• Short public videos, clips, and shorts\n' +
-        '• Subject to datacenter IP challenges & rate limits\n\n' +
-        '💡 <i>Tip: Send any supported link with timestamp parameters (e.g. <code>1:20 30s</code>).</i>',
+        '• Protected against bot challenges & rate limits\n\n' +
+        '📦 <b>Batch & Series Clipper (Phase 7):</b> Active\n' +
+        '• Sequential splitting: <code>3 parts 15s</code>\n' +
+        '• Range slicing: <code>0:10-0:25, 0:40-0:55</code>\n' +
+        '• Max 5 parts per batch, max 180s total\n' +
+        '• Direct numbered Telegram video delivery\n\n' +
+        '💡 <i>Tip: Send any supported link with timestamp parameters (e.g. <code>1:20 30s</code> or <code>3 parts 15s</code>).</i>',
       { parse_mode: 'HTML' },
     );
   });
@@ -104,9 +111,55 @@ export async function getBot(): Promise<Bot> {
 
     const job = await store.getJob(jobId);
     if (!job) {
-      await ctx.reply(`❌ Job not found: <code>${escapeHtml(jobId)}</code>`, {
-        parse_mode: 'HTML',
-      });
+      // Check if it is a BatchJob
+      const batchJob = await store.getBatchJob(jobId);
+      if (!batchJob) {
+        await ctx.reply(`❌ Job not found: <code>${escapeHtml(jobId)}</code>`, {
+          parse_mode: 'HTML',
+        });
+        return;
+      }
+
+      if (batchJob.userId !== userId) {
+        await ctx.reply('🔒 You do not have permission to inspect this job.', {
+          parse_mode: 'HTML',
+        });
+        return;
+      }
+
+      const platformLabel =
+        batchJob.platform === 'kick'
+          ? 'Kick'
+          : batchJob.platform === 'youtube'
+            ? 'YouTube'
+            : 'Twitch';
+
+      const partsBreakdown = batchJob.parts
+        .map((p) => {
+          const statusIcon =
+            p.status === 'ready' ? '✅' : p.status === 'failed' ? '❌' : '⏳';
+          const sizeInfo = p.fileSizeBytes
+            ? ` (${((p.fileSizeBytes || 0) / (1024 * 1024)).toFixed(1)} MB)`
+            : '';
+          return `• <b>Part ${p.partIndex}:</b> ${statusIcon} <code>${formatTimestamp(p.startTimeSeconds)} - ${formatTimestamp(p.endTimeSeconds)}</code>${sizeInfo}`;
+        })
+        .join('\n');
+
+      const totalSizeMb = ((batchJob.totalSizeBytes || 0) / (1024 * 1024)).toFixed(2);
+
+      await ctx.reply(
+        `📋 <b>Batch Series Status</b>\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `🆔 <b>Batch ID:</b> <code>${escapeHtml(batchJob.id)}</code>\n` +
+          `📺 <b>Platform:</b> <code>${escapeHtml(platformLabel)}</code>\n` +
+          `📊 <b>Status:</b> <code>${escapeHtml(batchJob.status.toUpperCase())}</code>\n` +
+          `📦 <b>Progress:</b> <code>${batchJob.completedParts}/${batchJob.totalParts} parts completed</code>\n` +
+          `💾 <b>Total Size:</b> <code>${totalSizeMb} MB</code>\n` +
+          `🎚️ <b>Quality:</b> <code>${escapeHtml(batchJob.quality)}</code>\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `<b>Parts:</b>\n${partsBreakdown}`,
+        { parse_mode: 'HTML' },
+      );
       return;
     }
 
@@ -174,8 +227,102 @@ export async function getBot(): Promise<Bot> {
 
     // 2. Parse Message
     const parseResult = await parseMessage(text, config.geminiApiKey);
-    if (!parseResult.success || !parseResult.request || !parseResult.urlType) {
+    if (!parseResult.success) {
       await ctx.reply(parseResult.error || '❌ Could not parse your request.');
+      return;
+    }
+
+    // ── Batch & Series Flow (Phase 7) ─────────────────────────────
+    if (parseResult.isBatch && parseResult.batchPlan) {
+      const canBatch = await store.canUserStartBatch(userId);
+      if (!canBatch.allowed) {
+        await ctx.reply(`⚠️ ${escapeHtml(canBatch.reason || 'Active batch running.')}`, {
+          parse_mode: 'HTML',
+        });
+        return;
+      }
+
+      const plan = parseResult.batchPlan;
+      const now = new Date().toISOString();
+      const batchJobId = crypto.randomUUID();
+
+      const rawUrls = extractUrls(text);
+      const sourceUrl = rawUrls[0]!;
+
+      const batchJob: BatchJob = {
+        id: batchJobId,
+        userId,
+        chatId,
+        sourceUrl,
+        platform: parseResult.platform || 'twitch',
+        urlType: parseResult.urlType || 'vod',
+        quality: plan.quality,
+        status: 'pending',
+        totalParts: plan.totalParts,
+        totalDurationSeconds: plan.totalDurationSeconds,
+        parts: plan.parts.map((p) => ({
+          partIndex: p.partIndex,
+          startTimeSeconds: p.startTimeSeconds,
+          durationSeconds: p.durationSeconds,
+          endTimeSeconds: p.endTimeSeconds,
+          status: 'pending',
+        })),
+        completedParts: 0,
+        totalSizeBytes: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      await store.saveBatchJob(batchJob);
+
+      logger.info('Batch job created successfully', {
+        batchJobId: batchJob.id,
+        userId,
+        totalParts: batchJob.totalParts,
+        platform: batchJob.platform,
+      });
+
+      const platformLabel =
+        batchJob.platform === 'kick'
+          ? 'Kick'
+          : batchJob.platform === 'youtube'
+            ? 'YouTube'
+            : 'Twitch';
+
+      const partsListHtml = plan.parts
+        .map(
+          (p) =>
+            `• <b>Part ${p.partIndex}:</b> <code>${formatTimestamp(p.startTimeSeconds)} - ${formatTimestamp(p.endTimeSeconds)}</code> (${p.durationSeconds}s)`,
+        )
+        .join('\n');
+
+      await ctx.reply(
+        `🎬 <b>Batch Series Confirmed!</b>\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `🆔 <b>Batch ID:</b> <code>${escapeHtml(batchJob.id)}</code>\n` +
+          `📺 <b>Platform:</b> ${escapeHtml(platformLabel)} ${batchJob.urlType.toUpperCase()}\n` +
+          `📦 <b>Planned Parts:</b> <code>${plan.totalParts} clips</code>\n` +
+          `⏱️ <b>Total Duration:</b> <code>${plan.totalDurationSeconds}s</code>\n` +
+          `🎚️ <b>Quality:</b> <code>${escapeHtml(plan.quality)}</code>\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `<b>Planned Sequence:</b>\n` +
+          `${partsListHtml}\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `<i>Processing parts sequentially — each part will be delivered as ready.</i>`,
+        { parse_mode: 'HTML' },
+      );
+
+      try {
+        waitUntil(processBatchJob(batchJob.id));
+      } catch {
+        void processBatchJob(batchJob.id);
+      }
+      return;
+    }
+
+    // ── Single Clip Flow ──────────────────────────────────────────
+    if (!parseResult.request || !parseResult.urlType) {
+      await ctx.reply('❌ Could not parse clip parameters.');
       return;
     }
 

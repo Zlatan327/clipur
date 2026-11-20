@@ -8,7 +8,7 @@
  * Enforces per-user rate limiting (e.g. max 5 requests per minute).
  */
 
-import { ClipJob, ClipJobSchema } from './schema.js';
+import { ClipJob, ClipJobSchema, BatchJob, BatchJobSchema } from './schema.js';
 import { logger } from './logger.js';
 
 export interface RateLimitResult {
@@ -22,6 +22,10 @@ export interface JobStore {
   getJob(jobId: string): Promise<ClipJob | null>;
   updateJob(jobId: string, updates: Partial<ClipJob>): Promise<ClipJob | null>;
   listUserJobs(userId: number, limit?: number): Promise<ClipJob[]>;
+  saveBatchJob(job: BatchJob): Promise<void>;
+  getBatchJob(jobId: string): Promise<BatchJob | null>;
+  updateBatchJob(jobId: string, updates: Partial<BatchJob>): Promise<BatchJob | null>;
+  canUserStartBatch(userId: number): Promise<{ allowed: boolean; reason?: string }>;
   checkRateLimit(
     userId: number,
     maxRequests?: number,
@@ -35,6 +39,7 @@ export interface JobStore {
 
 class MemoryJobStore implements JobStore {
   private jobs = new Map<string, ClipJob>();
+  private batchJobs = new Map<string, BatchJob>();
   private userRequests = new Map<number, number[]>(); // userId -> timestamps[]
 
   async saveJob(job: ClipJob): Promise<void> {
@@ -70,6 +75,47 @@ class MemoryJobStore implements JobStore {
     return userJobs
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
       .slice(0, limit);
+  }
+
+  async saveBatchJob(job: BatchJob): Promise<void> {
+    const validated = BatchJobSchema.parse(job);
+    this.batchJobs.set(validated.id, validated);
+  }
+
+  async getBatchJob(jobId: string): Promise<BatchJob | null> {
+    return this.batchJobs.get(jobId) || null;
+  }
+
+  async updateBatchJob(jobId: string, updates: Partial<BatchJob>): Promise<BatchJob | null> {
+    const existing = this.batchJobs.get(jobId);
+    if (!existing) return null;
+
+    const merged: BatchJob = {
+      ...existing,
+      ...updates,
+      updatedAt: new Date().toISOString(),
+    };
+    const validated = BatchJobSchema.parse(merged);
+    this.batchJobs.set(jobId, validated);
+    return validated;
+  }
+
+  async canUserStartBatch(userId: number): Promise<{ allowed: boolean; reason?: string }> {
+    for (const batch of this.batchJobs.values()) {
+      if (
+        batch.userId === userId &&
+        (batch.status === 'pending' ||
+          batch.status === 'queued' ||
+          batch.status === 'downloading' ||
+          batch.status === 'processing')
+      ) {
+        return {
+          allowed: false,
+          reason: 'You already have an active batch job in progress. Please wait for it to complete.',
+        };
+      }
+    }
+    return { allowed: true };
   }
 
   async checkRateLimit(
@@ -181,6 +227,64 @@ class UpstashRedisJobStore implements JobStore {
       if (job) jobs.push(job);
     }
     return jobs;
+  }
+
+  async saveBatchJob(job: BatchJob): Promise<void> {
+    const validated = BatchJobSchema.parse(job);
+    const key = `batch_job:${validated.id}`;
+    const userKey = `user_batch_jobs:${validated.userId}`;
+
+    await this.fetchRedis(['SET', key, JSON.stringify(validated), 'EX', '604800']);
+    await this.fetchRedis(['LPUSH', userKey, validated.id]);
+    await this.fetchRedis(['LTRIM', userKey, '0', '19']);
+  }
+
+  async getBatchJob(jobId: string): Promise<BatchJob | null> {
+    const raw = await this.fetchRedis<string | null>(['GET', `batch_job:${jobId}`]);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      return BatchJobSchema.parse(parsed);
+    } catch {
+      return null;
+    }
+  }
+
+  async updateBatchJob(jobId: string, updates: Partial<BatchJob>): Promise<BatchJob | null> {
+    const existing = await this.getBatchJob(jobId);
+    if (!existing) return null;
+
+    const merged: BatchJob = {
+      ...existing,
+      ...updates,
+      updatedAt: new Date().toISOString(),
+    };
+    const validated = BatchJobSchema.parse(merged);
+    await this.saveBatchJob(validated);
+    return validated;
+  }
+
+  async canUserStartBatch(userId: number): Promise<{ allowed: boolean; reason?: string }> {
+    const userKey = `user_batch_jobs:${userId}`;
+    const ids = await this.fetchRedis<string[]>(['LRANGE', userKey, '0', '4']);
+    if (!ids || ids.length === 0) return { allowed: true };
+
+    for (const id of ids) {
+      const batch = await this.getBatchJob(id);
+      if (
+        batch &&
+        (batch.status === 'pending' ||
+          batch.status === 'queued' ||
+          batch.status === 'downloading' ||
+          batch.status === 'processing')
+      ) {
+        return {
+          allowed: false,
+          reason: 'You already have an active batch job in progress. Please wait for it to complete.',
+        };
+      }
+    }
+    return { allowed: true };
   }
 
   async checkRateLimit(

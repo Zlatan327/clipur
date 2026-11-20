@@ -275,4 +275,32 @@ describe('Full parseMessage Pipeline', () => {
     expect(res.request?.startTimeSeconds).toBe(0);
     expect(res.request?.durationSeconds).toBe(10);
   });
+
+  it('successfully routes batch sequential split request via parseMessage', async () => {
+    const res = await parseMessage('https://www.twitch.tv/videos/2301982312 3 parts 15s');
+    expect(res.success).toBe(true);
+    expect(res.isBatch).toBe(true);
+    expect(res.parserUsed).toBe('batch');
+    expect(res.batchPlan?.totalParts).toBe(3);
+    expect(res.batchPlan?.totalDurationSeconds).toBe(45);
+    expect(res.platform).toBe('twitch');
+    expect(res.urlType).toBe('vod');
+  });
+
+  it('successfully routes batch explicit range request via parseMessage', async () => {
+    const res = await parseMessage(
+      'https://kick.com/xqc/videos/01a1f59e-bb58-7ee4-a5ad-0a97dc718b1a 0:10-0:25, 0:40-0:55',
+    );
+    expect(res.success).toBe(true);
+    expect(res.isBatch).toBe(true);
+    expect(res.batchPlan?.type).toBe('ranges');
+    expect(res.batchPlan?.totalParts).toBe(2);
+    expect(res.platform).toBe('kick');
+  });
+
+  it('enforces early rejection on excessive batch parts via parseMessage', async () => {
+    const res = await parseMessage('https://www.twitch.tv/videos/2301982312 8 parts 15s');
+    expect(res.success).toBe(false);
+    expect(res.error).toContain('Maximum allowed is 5 parts per batch');
+  });
 });

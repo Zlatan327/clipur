@@ -213,3 +213,39 @@ export const ClipJobSchema = z.object({
 });
 
 export type ClipJob = z.infer<typeof ClipJobSchema>;
+
+/** Schema for individual parts in a BatchJob (Phase 7) */
+export const BatchPartSchema = z.object({
+  partIndex: z.number().int().min(1).max(5),
+  startTimeSeconds: z.number().min(0),
+  durationSeconds: z.number().min(5).max(60),
+  endTimeSeconds: z.number().min(0),
+  status: JobStatusSchema.default('pending'),
+  blobUrl: z.string().url().optional(),
+  downloadUrl: z.string().url().optional(),
+  fileSizeBytes: z.number().optional(),
+  errorReason: z.string().optional(),
+});
+export type BatchPart = z.infer<typeof BatchPartSchema>;
+
+/** Schema for Batch and Series clipping jobs (Phase 7) */
+export const BatchJobSchema = z.object({
+  id: z.string(),
+  userId: z.number(),
+  chatId: z.number(),
+  sourceUrl: z.string(),
+  platform: PlatformSchema.default('twitch'),
+  urlType: UrlTypeSchema,
+  quality: QualityPresetSchema,
+  status: JobStatusSchema.default('pending'),
+  totalParts: z.number().int().min(1).max(5),
+  totalDurationSeconds: z.number().min(5).max(180),
+  parts: z.array(BatchPartSchema),
+  completedParts: z.number().default(0),
+  totalSizeBytes: z.number().default(0),
+  errorReason: z.string().optional(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type BatchJob = z.infer<typeof BatchJobSchema>;
+
