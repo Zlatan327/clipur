@@ -246,6 +246,10 @@ export async function getBot(): Promise<Bot> {
     });
   });
 
+  // Initialize bot info for grammY webhook handling
+  _initPromise = bot.init();
+  await _initPromise;
+
   _bot = bot;
   return bot;
 }
