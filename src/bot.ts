@@ -72,8 +72,10 @@ export async function getBot(): Promise<Bot> {
         '• <code>https://kick.com/.../videos/... 0:10-0:25, 0:40-0:55</code>\n\n' +
         '<b>Highlight Mode (Phase 8):</b>\n' +
         '• <code>https://twitch.tv/videos/... highlights</code>\n' +
-        '• <code>https://twitch.tv/videos/... find hype</code>\n' +
         '• <code>https://kick.com/.../videos/... best moments</code>\n\n' +
+        '<b>Live Stream Clipping (Phase 9):</b>\n' +
+        '• <code>https://twitch.tv/tarik 30s</code> (clips last 30s of live stream)\n' +
+        '• <code>https://kick.com/xqc last 30s</code>\n\n' +
         '<b>Commands:</b>\n' +
         '• /capabilities - View platform support matrix\n' +
         '• /status <code>&lt;jobId&gt;</code> - Check clip or batch status',
@@ -88,10 +90,12 @@ export async function getBot(): Promise<Bot> {
         '━━━━━━━━━━━━━━━━━━━━\n' +
         '🟣 <b>Twitch:</b> Full Support\n' +
         '• Clips (up to 1080p60) & VODs (HLS segment transmuxing)\n' +
-        '• Chat velocity & hype keyword analysis\n\n' +
+        '• Chat velocity & hype keyword analysis\n' +
+        '• Live stream sliding window clipping (last 30-45s)\n\n' +
         '🟢 <b>Kick:</b> Full Support\n' +
         '• Clips & VODs (M3U8 HLS segment transmuxing)\n' +
-        '• Fast in-memory pure-JS transmuxing\n\n' +
+        '• Fast in-memory pure-JS transmuxing\n' +
+        '• Live stream sliding window clipping\n\n' +
         '🔴 <b>YouTube:</b> Beta Support\n' +
         '• Short public videos, clips, and shorts\n' +
         '• Protected against bot challenges & rate limits\n\n' +
@@ -101,7 +105,10 @@ export async function getBot(): Promise<Bot> {
         '⚡ <b>Highlight Mode (Phase 8):</b> Active\n' +
         '• Multi-signal hype detection (Chat velocity + Audio spikes)\n' +
         '• Interactive Telegram Inline buttons (Clip #1, Clip #2, Auto-Clip)\n\n' +
-        '💡 <i>Tip: Send any link with <code>highlights</code> or <code>find hype</code>!</i>',
+        '🔴 <b>Live Clipping (Phase 9):</b> Active (Best-Effort)\n' +
+        '• Captures sliding HLS window of active Twitch / Kick streams\n' +
+        '• e.g. <code>https://twitch.tv/channel 30s</code>\n\n' +
+        '💡 <i>Tip: Send any supported link with timestamp parameters!</i>',
       { parse_mode: 'HTML' },
     );
   });
@@ -527,16 +534,24 @@ export async function getBot(): Promise<Bot> {
     const platformLabel =
       job.platform === 'kick' ? 'Kick' : job.platform === 'youtube' ? 'YouTube' : 'Twitch';
 
+    const liveNotice =
+      job.urlType === 'live'
+        ? `\n🔴 <i>Live stream capture: fetching the most recent ${job.durationSeconds}s from the live broadcast buffer.</i>\n`
+        : '';
+
     await ctx.reply(
       `🎬 <b>Clip Job Confirmed!</b>\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
         `🆔 <b>Job ID:</b> <code>${escapeHtml(job.id)}</code>\n` +
         `📺 <b>Platform:</b> ${escapeHtml(platformLabel)} ${job.urlType.toUpperCase()}\n` +
-        `⏱️ <b>Start:</b> <code>${startTimeStr}</code> (${job.startTimeSeconds}s)\n` +
-        `⏳ <b>Duration:</b> <code>${job.durationSeconds}s</code>\n` +
+        (job.urlType === 'live'
+          ? `⏳ <b>Capture Window:</b> Last <code>${job.durationSeconds}s</code> of broadcast\n`
+          : `⏱️ <b>Start:</b> <code>${startTimeStr}</code> (${job.startTimeSeconds}s)\n` +
+            `⏳ <b>Duration:</b> <code>${job.durationSeconds}s</code>\n`) +
         `🎚️ <b>Quality:</b> <code>${escapeHtml(job.quality)}</code>${titleLine}\n` +
         `📊 <b>Status:</b> <code>PENDING</code>\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
+        `${liveNotice}` +
         `<i>Check status anytime with:</i> <code>/status ${escapeHtml(job.id)}</code>`,
       { parse_mode: 'HTML' },
     );

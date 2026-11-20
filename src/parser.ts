@@ -202,8 +202,10 @@ export function parseDeterministic(
     }
   }
 
-  // 3. Pattern: explicit duration only e.g. "for 10s", "duration 15s", "length 20s"
-  const explicitDurationMatch = normalized.match(/(?:for|duration|length)\s*([\d:hms]+)/i);
+  // 3. Pattern: explicit duration only e.g. "for 10s", "duration 15s", "length 20s", "last 30s"
+  const explicitDurationMatch = normalized.match(
+    /(?:for|duration|length|last|clip\s*last)\s*([\d:hms]+)/i,
+  );
   if (explicitDurationMatch && explicitDurationMatch[1]) {
     const dur = parseTimestampToSeconds(explicitDurationMatch[1]);
     if (dur !== null) {

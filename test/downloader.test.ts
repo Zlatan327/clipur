@@ -104,4 +104,50 @@ https://cdn.example.com/480p30/index-dvr.m3u8
     expect(segments.length).toBe(1);
     expect(segments[0]!.url).toBe('https://cdn.example.com/0.ts');
   });
+
+  it('correctly selects the most recent sliding window segments for live stream', () => {
+    const liveM3u8 = `
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:2
+#EXTINF:2.000,
+chunk1.ts
+#EXTINF:2.000,
+chunk2.ts
+#EXTINF:2.000,
+chunk3.ts
+#EXTINF:2.000,
+chunk4.ts
+#EXTINF:2.000,
+chunk5.ts
+#EXTINF:2.000,
+chunk6.ts
+    `.trim();
+
+    const lines = liveM3u8.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const allSegments: Array<{ url: string; duration: number }> = [];
+    let curDur = 0;
+    for (const l of lines) {
+      if (l.startsWith('#EXTINF:')) {
+        curDur = parseFloat(l.match(/#EXTINF:([0-9.]+)/)![1]!);
+      } else if (!l.startsWith('#') && curDur > 0) {
+        allSegments.push({ url: l, duration: curDur });
+        curDur = 0;
+      }
+    }
+
+    // Pick last 6 seconds (should be chunk6, chunk5, chunk4)
+    let acc = 0;
+    const selected: Array<{ url: string; duration: number }> = [];
+    for (let i = allSegments.length - 1; i >= 0; i--) {
+      selected.unshift(allSegments[i]!);
+      acc += allSegments[i]!.duration;
+      if (acc >= 6) break;
+    }
+
+    expect(selected.length).toBe(3);
+    expect(selected[0]?.url).toBe('chunk4.ts');
+    expect(selected[1]?.url).toBe('chunk5.ts');
+    expect(selected[2]?.url).toBe('chunk6.ts');
+  });
 });

@@ -16,7 +16,7 @@ export type Platform = z.infer<typeof PlatformSchema>;
 export const QualityPresetSchema = z.enum(['best', '720p', '480p', '360p']).default('720p');
 export type QualityPreset = z.infer<typeof QualityPresetSchema>;
 
-export const UrlTypeSchema = z.enum(['clip', 'vod', 'video', 'short']);
+export const UrlTypeSchema = z.enum(['clip', 'vod', 'video', 'short', 'live']);
 export type UrlType = z.infer<typeof UrlTypeSchema>;
 
 export const JobStatusSchema = z.enum([
@@ -90,6 +90,15 @@ export function validateMediaUrl(rawUrl: string): ValidatedMediaInfo {
         return { valid: true, url: parsed.toString(), platform: 'twitch', type: 'vod' };
       }
 
+      // twitch.tv/<channel> (live channel stream)
+      const channelMatch = pathname.match(/^\/([a-zA-Z0-9_]{3,30})\/?$/);
+      if (channelMatch && channelMatch[1]) {
+        const reserved = ['directory', 'videos', 'p', 'downloads', 'jobs', 'turbo', 'settings'];
+        if (!reserved.includes(channelMatch[1].toLowerCase())) {
+          return { valid: true, url: parsed.toString(), platform: 'twitch', type: 'live' };
+        }
+      }
+
       return { valid: false };
     }
 
@@ -109,6 +118,22 @@ export function validateMediaUrl(rawUrl: string): ValidatedMediaInfo {
         return { valid: true, url: parsed.toString(), platform: 'kick', type: 'vod' };
       }
 
+      // kick.com/<channel> (live channel stream)
+      const kickChannelMatch = pathname.match(/^\/([a-zA-Z0-9_]{3,30})\/?$/);
+      if (kickChannelMatch && kickChannelMatch[1]) {
+        const reserved = [
+          'categories',
+          'videos',
+          'clips',
+          'community',
+          'privacy-policy',
+          'terms-of-service',
+        ];
+        if (!reserved.includes(kickChannelMatch[1].toLowerCase())) {
+          return { valid: true, url: parsed.toString(), platform: 'kick', type: 'live' };
+        }
+      }
+
       return { valid: false };
     }
 
@@ -118,6 +143,12 @@ export function validateMediaUrl(rawUrl: string): ValidatedMediaInfo {
     );
     if (isYouTube) {
       const pathname = parsed.pathname;
+
+      // youtube.com/watch?v=<id> or youtu.be/<id>
+      // Check if explicitly marked /live or /@channel/live
+      if (pathname.includes('/live')) {
+        return { valid: true, url: parsed.toString(), platform: 'youtube', type: 'live' };
+      }
 
       // youtu.be/<id>
       if (hostname === 'youtu.be' && pathname.length > 1) {

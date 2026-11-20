@@ -52,6 +52,23 @@ describe('Multi-Platform URL Validation & SSRF Prevention', () => {
     expect(vod1.type).toBe('vod');
   });
 
+  it('accepts live channel URLs for Twitch and Kick (Phase 9)', () => {
+    const liveTwitch1 = validateMediaUrl('https://twitch.tv/tarik');
+    expect(liveTwitch1.valid).toBe(true);
+    expect(liveTwitch1.platform).toBe('twitch');
+    expect(liveTwitch1.type).toBe('live');
+
+    const liveTwitch2 = validateMediaUrl('https://www.twitch.tv/kaicenat');
+    expect(liveTwitch2.valid).toBe(true);
+    expect(liveTwitch2.platform).toBe('twitch');
+    expect(liveTwitch2.type).toBe('live');
+
+    const liveKick = validateMediaUrl('https://kick.com/xqc');
+    expect(liveKick.valid).toBe(true);
+    expect(liveKick.platform).toBe('kick');
+    expect(liveKick.type).toBe('live');
+  });
+
   it('accepts YouTube video, short, and clip URLs', () => {
     const yt1 = validateMediaUrl('https://www.youtube.com/watch?v=jNQXAC9IVRw');
     expect(yt1.valid).toBe(true);

@@ -835,6 +835,189 @@ export async function downloadAndUploadYouTube(
 }
 
 /**
+ * Downloads the most recent N seconds of an ongoing live stream from its sliding HLS window,
+ * transmuxes in-memory to MP4, verifies container integrity, and uploads to Vercel Blob (Phase 9).
+ */
+export async function downloadAndUploadLiveStream(
+  jobId: string,
+  sourceUrl: string,
+  durationSeconds: number,
+  quality: QualityPreset,
+  platform: Platform = 'twitch',
+): Promise<DownloadResult> {
+  const startTime = Date.now();
+  // Safe bounds for live clipping: min 5s, max 45s (default 30s)
+  const targetDuration = Math.min(Math.max(durationSeconds || 30, 5), 45);
+
+  try {
+    logger.info('Resolving live stream HLS manifest', {
+      jobId,
+      sourceUrl,
+      platform,
+      targetDuration,
+      quality,
+    });
+
+    if (platform === 'youtube') {
+      return {
+        success: false,
+        error:
+          'YouTube live stream clipping is experimental and restricted from serverless IPs. Please try a Twitch or Kick live stream.',
+      };
+    }
+
+    const ytDlp = getYtDlpPath();
+    const formatSelector =
+      quality === 'best'
+        ? 'best'
+        : quality === '480p'
+          ? 'best[height<=480]/best'
+          : quality === '360p'
+            ? 'best[height<=360]/best'
+            : 'best[height<=720]/best';
+    const args = ['-g', '--no-warnings', '-f', formatSelector, sourceUrl];
+
+    let streamUrl: string;
+    try {
+      const { stdout } = await execFileAsync(ytDlp, args);
+      streamUrl = stdout.trim().split(/\r?\n/)[0] || '';
+    } catch (execErr) {
+      const rawErr = execErr instanceof Error ? execErr.message : String(execErr);
+      if (
+        rawErr.includes('offline') ||
+        rawErr.includes('is not currently live') ||
+        rawErr.includes('does not exist')
+      ) {
+        return {
+          success: false,
+          error:
+            'This channel is currently offline. You can clip past broadcasts using VOD links (e.g. https://twitch.tv/videos/...).',
+        };
+      }
+      throw execErr;
+    }
+
+    if (!streamUrl || !streamUrl.startsWith('http')) {
+      return {
+        success: false,
+        error:
+          'Could not retrieve live stream playback. The channel may be offline or in subscriber-only mode.',
+      };
+    }
+
+    logger.info('Fetching live HLS playlist', { jobId });
+    const playlistRes = await fetch(streamUrl);
+    if (!playlistRes.ok) {
+      throw new Error(`Failed to fetch live HLS playlist: HTTP ${playlistRes.status}`);
+    }
+
+    const m3u8 = await playlistRes.text();
+    const lines = m3u8.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+
+    // Parse sliding window segments
+    const allSegments: Array<{ url: string; duration: number }> = [];
+    let currentDur = 0;
+    for (const line of lines) {
+      if (line.startsWith('#EXTINF:')) {
+        const m = line.match(/#EXTINF:([0-9.]+)/);
+        currentDur = m ? parseFloat(m[1]!) : 0;
+      } else if (!line.startsWith('#') && currentDur > 0) {
+        const absoluteUrl = line.startsWith('http') ? line : new URL(line, streamUrl).toString();
+        allSegments.push({ url: absoluteUrl, duration: currentDur });
+        currentDur = 0;
+      }
+    }
+
+    if (allSegments.length === 0) {
+      throw new Error('Live HLS playlist contained no playable media segments.');
+    }
+
+    // Pick the most recent segments (bottom of playlist) up to targetDuration
+    let accumulated = 0;
+    const selectedSegments: Array<{ url: string; duration: number }> = [];
+    for (let i = allSegments.length - 1; i >= 0; i--) {
+      const seg = allSegments[i]!;
+      selectedSegments.unshift(seg);
+      accumulated += seg.duration;
+      if (accumulated >= targetDuration || selectedSegments.length >= 15) {
+        break;
+      }
+    }
+
+    logger.info('Downloading live stream chunks', {
+      jobId,
+      count: selectedSegments.length,
+      duration: accumulated,
+    });
+
+    const chunkBuffers = await Promise.all(
+      selectedSegments.map(async (seg) => {
+        const r = await fetch(seg.url);
+        if (!r.ok) throw new Error(`Failed to download live chunk: HTTP ${r.status}`);
+        const ab = await r.arrayBuffer();
+        return Buffer.from(ab);
+      }),
+    );
+
+    logger.info('Transmuxing live TS chunks in-memory to MP4', { jobId });
+    const mp4Buffer = await transmuxTsToMp4(chunkBuffers);
+    const fileSizeBytes = mp4Buffer.length;
+
+    if (fileSizeBytes === 0) {
+      throw new Error('Transmuxed live video is empty (0 bytes).');
+    }
+    if (fileSizeBytes > 48 * 1024 * 1024) {
+      throw new Error(
+        `Live clip size (${(fileSizeBytes / (1024 * 1024)).toFixed(1)}MB) exceeds 48MB limit.`,
+      );
+    }
+
+    if (!verifyMp4MagicBytes(mp4Buffer)) {
+      throw new Error('Live clip failed MP4 container magic bytes verification.');
+    }
+
+    const blobKey = `clips/${jobId}.mp4`;
+    logger.info('Uploading live clip to Vercel Blob', { jobId, fileSizeBytes, blobKey });
+
+    const blob = await put(blobKey, mp4Buffer, {
+      access: 'public',
+      contentType: 'video/mp4',
+    });
+
+    const totalDurationMs = Date.now() - startTime;
+    logger.info('Live clip uploaded successfully', {
+      jobId,
+      blobUrl: blob.url,
+      fileSizeBytes,
+      actualDuration: accumulated,
+      totalDurationMs,
+    });
+
+    return {
+      success: true,
+      blobUrl: blob.url,
+      downloadUrl: blob.downloadUrl,
+      fileSizeBytes,
+      durationSeconds: Math.round(accumulated),
+    };
+  } catch (error) {
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    logger.error('Failed to process live stream clip', { jobId, error: rawMsg });
+
+    let cleanMsg = rawMsg;
+    if (rawMsg.includes('offline') || rawMsg.includes('is not currently live')) {
+      cleanMsg =
+        'This channel is currently offline. You can clip past broadcasts using VOD links (e.g. https://twitch.tv/videos/...).';
+    }
+
+    return {
+      success: false,
+      error: cleanMsg,
+    };
+  }
+}
+
+/**
  * Unified downloader dispatcher: routes to Twitch, Kick, or YouTube resolvers.
  */
 export async function downloadAndUploadMedia(
@@ -847,22 +1030,33 @@ export async function downloadAndUploadMedia(
 ): Promise<DownloadResult> {
   // Infer or validate platform if not explicitly passed
   let resolvedPlatform = platform;
+  const mediaInfo = validateMediaUrl(sourceUrl);
   if (!resolvedPlatform) {
-    const info = validateMediaUrl(sourceUrl);
-    resolvedPlatform = info.platform || 'twitch';
+    resolvedPlatform = mediaInfo.platform || 'twitch';
   }
 
-  // 1. Kick
+  // 1. Live Stream Clipping (Phase 9)
+  if (mediaInfo.type === 'live') {
+    return downloadAndUploadLiveStream(
+      jobId,
+      sourceUrl,
+      durationSeconds,
+      quality,
+      resolvedPlatform,
+    );
+  }
+
+  // 2. Kick
   if (resolvedPlatform === 'kick') {
     return downloadAndUploadKick(jobId, sourceUrl, startTimeSeconds, durationSeconds, quality);
   }
 
-  // 2. YouTube
+  // 3. YouTube
   if (resolvedPlatform === 'youtube') {
     return downloadAndUploadYouTube(jobId, sourceUrl, startTimeSeconds, durationSeconds, quality);
   }
 
-  // 3. Twitch (default)
+  // 4. Twitch (default)
   const clipSlug = extractClipSlug(sourceUrl);
   if (clipSlug) {
     return downloadAndUploadClip(jobId, sourceUrl, quality);
