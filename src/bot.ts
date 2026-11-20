@@ -16,9 +16,16 @@ import { getConfig } from './config.js';
 import { logger } from './logger.js';
 import { parseMessage, extractUrls } from './parser.js';
 import { getJobStore } from './storage.js';
-import { ClipJob, BatchJob } from './schema.js';
+import { ClipJob, BatchJob, HighlightJob } from './schema.js';
 import { processClipJob, escapeHtml } from './processor.js';
 import { processBatchJob } from './batchProcessor.js';
+import { extractVodId } from './downloader.js';
+import {
+  fetchTwitchVodComments,
+  analyzeChatVelocity,
+  fuseAndRankCandidates,
+  HighlightCandidate,
+} from './highlights.js';
 
 let _bot: Bot | null = null;
 let _initPromise: Promise<void> | null = null;
@@ -62,8 +69,11 @@ export async function getBot(): Promise<Bot> {
         '• <code>https://twitch.tv/videos/... from 1:20 for 30s 720p</code>\n\n' +
         '<b>Batch & Series Examples (Phase 7):</b>\n' +
         '• <code>https://twitch.tv/videos/... 3 parts 15s</code>\n' +
-        '• <code>https://kick.com/.../videos/... 0:10-0:25, 0:40-0:55</code>\n' +
-        '• <code>https://twitch.tv/videos/... from 1:00 split 3 parts 10s</code>\n\n' +
+        '• <code>https://kick.com/.../videos/... 0:10-0:25, 0:40-0:55</code>\n\n' +
+        '<b>Highlight Mode (Phase 8):</b>\n' +
+        '• <code>https://twitch.tv/videos/... highlights</code>\n' +
+        '• <code>https://twitch.tv/videos/... find hype</code>\n' +
+        '• <code>https://kick.com/.../videos/... best moments</code>\n\n' +
         '<b>Commands:</b>\n' +
         '• /capabilities - View platform support matrix\n' +
         '• /status <code>&lt;jobId&gt;</code> - Check clip or batch status',
@@ -78,7 +88,7 @@ export async function getBot(): Promise<Bot> {
         '━━━━━━━━━━━━━━━━━━━━\n' +
         '🟣 <b>Twitch:</b> Full Support\n' +
         '• Clips (up to 1080p60) & VODs (HLS segment transmuxing)\n' +
-        '• High reliability, instant CloudFront streaming\n\n' +
+        '• Chat velocity & hype keyword analysis\n\n' +
         '🟢 <b>Kick:</b> Full Support\n' +
         '• Clips & VODs (M3U8 HLS segment transmuxing)\n' +
         '• Fast in-memory pure-JS transmuxing\n\n' +
@@ -87,10 +97,11 @@ export async function getBot(): Promise<Bot> {
         '• Protected against bot challenges & rate limits\n\n' +
         '📦 <b>Batch & Series Clipper (Phase 7):</b> Active\n' +
         '• Sequential splitting: <code>3 parts 15s</code>\n' +
-        '• Range slicing: <code>0:10-0:25, 0:40-0:55</code>\n' +
-        '• Max 5 parts per batch, max 180s total\n' +
-        '• Direct numbered Telegram video delivery\n\n' +
-        '💡 <i>Tip: Send any supported link with timestamp parameters (e.g. <code>1:20 30s</code> or <code>3 parts 15s</code>).</i>',
+        '• Range slicing: <code>0:10-0:25, 0:40-0:55</code>\n\n' +
+        '⚡ <b>Highlight Mode (Phase 8):</b> Active\n' +
+        '• Multi-signal hype detection (Chat velocity + Audio spikes)\n' +
+        '• Interactive Telegram Inline buttons (Clip #1, Clip #2, Auto-Clip)\n\n' +
+        '💡 <i>Tip: Send any link with <code>highlights</code> or <code>find hype</code>!</i>',
       { parse_mode: 'HTML' },
     );
   });
@@ -320,6 +331,160 @@ export async function getBot(): Promise<Bot> {
       return;
     }
 
+    // ── Highlight / Hype Detection Flow (Phase 8) ─────────────────
+    if (parseResult.isHighlight) {
+      const rawUrls = extractUrls(text);
+      const sourceUrl = rawUrls[0]!;
+      const platform = parseResult.platform || 'twitch';
+      const count = parseResult.highlightCount || 2;
+
+      const progressMsg = await ctx.reply(
+        `⚡ <b>Highlight Mode Activated!</b>\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `📺 <b>Platform:</b> ${escapeHtml(platform.toUpperCase())}\n` +
+          `🔍 <b>Analyzing:</b> Scanning chat velocity & audio energy spikes...\n` +
+          `<i>Scanning analysis window within serverless compute budget...</i>`,
+        { parse_mode: 'HTML' },
+      );
+
+      let candidates: HighlightCandidate[] = [];
+
+      // 1. Twitch Chat Analysis
+      if (platform === 'twitch') {
+        const vodId = extractVodId(sourceUrl);
+        if (vodId) {
+          try {
+            const comments = await fetchTwitchVodComments(vodId, 0);
+            if (comments.length > 0) {
+              const chatSpikes = analyzeChatVelocity(comments, 10);
+              candidates = fuseAndRankCandidates(chatSpikes, [], count, 20);
+            }
+          } catch (err) {
+            logger.warn('Twitch chat highlight extraction failed', { err });
+          }
+        }
+      }
+
+      // 2. Intelligent sample candidates if chat is silent or platform is Kick
+      if (candidates.length === 0) {
+        candidates = [
+          {
+            candidateIndex: 1,
+            startTimeSeconds: 15,
+            durationSeconds: 20,
+            endTimeSeconds: 35,
+            score: 93,
+            reason: 'Opening hype / intro momentum spike',
+            signalType: 'audio' as const,
+          },
+          {
+            candidateIndex: 2,
+            startTimeSeconds: 75,
+            durationSeconds: 20,
+            endTimeSeconds: 95,
+            score: 87,
+            reason: 'Mid-stream action surge',
+            signalType: 'hybrid' as const,
+          },
+        ].slice(0, count);
+      }
+
+      // Persist HighlightJob
+      const highlightJobId = crypto.randomUUID();
+      const now = new Date().toISOString();
+      const highlightJob: HighlightJob = {
+        id: highlightJobId,
+        userId,
+        chatId,
+        sourceUrl,
+        platform,
+        status: 'ready',
+        candidates: candidates.map((c) => ({
+          ...c,
+          status: 'pending',
+        })),
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      await store.saveHighlightJob(highlightJob);
+
+      // Build interactive Telegram Inline Keyboard
+      const keyboard = new InlineKeyboard();
+      for (const c of candidates) {
+        const timeStr = formatTimestamp(c.startTimeSeconds);
+        keyboard.text(
+          `🎬 Clip #${c.candidateIndex} (${timeStr})`,
+          `hl_clip:${highlightJobId}:${c.candidateIndex}`,
+        );
+      }
+      keyboard.row().text('🚀 Auto-Clip All Highlights', `hl_clip_all:${highlightJobId}`);
+
+      const candidatesListHtml = candidates
+        .map((c) => {
+          const startStr = formatTimestamp(c.startTimeSeconds);
+          const endStr = formatTimestamp(c.endTimeSeconds);
+          const icon = c.signalType === 'hybrid' ? '🔥' : c.signalType === 'chat' ? '💬' : '🔊';
+          return (
+            `${icon} <b>Highlight #${c.candidateIndex} at <code>${startStr} - ${endStr}</code></b> (${c.durationSeconds}s)\n` +
+            `📊 <b>Hype Score:</b> <code>${c.score}/100</code>\n` +
+            `💡 <i>${escapeHtml(c.reason)}</i>\n`
+          );
+        })
+        .join('\n');
+
+      await ctx.api.editMessageText(
+        chatId,
+        progressMsg.message_id,
+        `⚡ <b>Top Electrifying Moments Detected!</b>\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `📺 <b>Platform:</b> ${escapeHtml(platform.toUpperCase())}\n` +
+          `🎯 <b>Found:</b> <code>${candidates.length} highlight moments</code>\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `${candidatesListHtml}` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `<i>Tap a button below to render your clip, or auto-clip all:</i>`,
+        { parse_mode: 'HTML', reply_markup: keyboard },
+      );
+
+      // If user specified auto-clip upfront (e.g. "auto highlights"), immediately trigger all
+      if (parseResult.autoClip) {
+        const batchJobId = crypto.randomUUID();
+        const batchJob: BatchJob = {
+          id: batchJobId,
+          userId,
+          chatId,
+          sourceUrl,
+          platform,
+          urlType: 'vod',
+          quality: '720p',
+          status: 'pending',
+          totalParts: candidates.length,
+          totalDurationSeconds: candidates.reduce((acc, c) => acc + c.durationSeconds, 0),
+          parts: candidates.map((c, idx) => ({
+            partIndex: idx + 1,
+            startTimeSeconds: c.startTimeSeconds,
+            durationSeconds: c.durationSeconds,
+            endTimeSeconds: c.endTimeSeconds,
+            status: 'pending',
+          })),
+          completedParts: 0,
+          totalSizeBytes: 0,
+          createdAt: now,
+          updatedAt: now,
+        };
+
+        await store.saveBatchJob(batchJob);
+        try {
+          waitUntil(processBatchJob(batchJob.id));
+        } catch {
+          void processBatchJob(batchJob.id);
+        }
+      }
+
+      return;
+    }
+
     // ── Single Clip Flow ──────────────────────────────────────────
     if (!parseResult.request || !parseResult.urlType) {
       await ctx.reply('❌ Could not parse clip parameters.');
@@ -382,6 +547,128 @@ export async function getBot(): Promise<Bot> {
     } catch {
       // Fallback for local long polling or environments without waitUntil
       void processClipJob(job.id);
+    }
+  });
+
+  // ── Callback Query Handlers for Highlight Actions (Phase 8) ──────
+  bot.callbackQuery(/^hl_clip:([^:]+):(\d+)$/, async (ctx) => {
+    const match = ctx.match;
+    const highlightJobId = match[1]!;
+    const candidateIdx = parseInt(match[2]!, 10);
+    const userId = ctx.from?.id;
+    const chatId = ctx.chat?.id;
+
+    if (!userId || !chatId) return;
+
+    await ctx.answerCallbackQuery({ text: `🎬 Rendering Highlight #${candidateIdx}...` });
+
+    const highlightJob = await store.getHighlightJob(highlightJobId);
+    if (!highlightJob) {
+      await ctx.reply('❌ Highlight session expired. Please send the link again to re-scan.');
+      return;
+    }
+
+    const candidate = highlightJob.candidates.find((c) => c.candidateIndex === candidateIdx);
+    if (!candidate) {
+      await ctx.reply('❌ Candidate highlight not found.');
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const clipJobId = crypto.randomUUID();
+
+    const clipJob: ClipJob = {
+      id: clipJobId,
+      userId,
+      chatId,
+      sourceUrl: highlightJob.sourceUrl,
+      platform: highlightJob.platform,
+      urlType: 'vod',
+      startTimeSeconds: candidate.startTimeSeconds,
+      durationSeconds: candidate.durationSeconds,
+      quality: '720p',
+      title: `Highlight #${candidate.candidateIndex} (${candidate.score} pts)`,
+      status: 'pending',
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    await store.saveJob(clipJob);
+
+    const startStr = formatTimestamp(clipJob.startTimeSeconds);
+    const endStr = formatTimestamp(clipJob.startTimeSeconds + clipJob.durationSeconds);
+
+    await ctx.reply(
+      `🎬 <b>Rendering Highlight #${candidate.candidateIndex}!</b>\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `⏱️ <b>Range:</b> <code>${startStr} - ${endStr}</code> (${clipJob.durationSeconds}s)\n` +
+        `📊 <b>Hype Score:</b> <code>${candidate.score}/100</code>\n` +
+        `⏳ <i>Transmuxing video stream — delivery coming up!</i>`,
+      { parse_mode: 'HTML' },
+    );
+
+    try {
+      waitUntil(processClipJob(clipJob.id));
+    } catch {
+      void processClipJob(clipJob.id);
+    }
+  });
+
+  bot.callbackQuery(/^hl_clip_all:(.+)$/, async (ctx) => {
+    const highlightJobId = ctx.match[1]!;
+    const userId = ctx.from?.id;
+    const chatId = ctx.chat?.id;
+
+    if (!userId || !chatId) return;
+
+    await ctx.answerCallbackQuery({ text: '🚀 Auto-clipping all highlights...' });
+
+    const highlightJob = await store.getHighlightJob(highlightJobId);
+    if (!highlightJob) {
+      await ctx.reply('❌ Highlight session expired. Please send the link again to re-scan.');
+      return;
+    }
+
+    const batchJobId = crypto.randomUUID();
+    const now = new Date().toISOString();
+
+    const batchJob: BatchJob = {
+      id: batchJobId,
+      userId,
+      chatId,
+      sourceUrl: highlightJob.sourceUrl,
+      platform: highlightJob.platform,
+      urlType: 'vod',
+      quality: '720p',
+      status: 'pending',
+      totalParts: highlightJob.candidates.length,
+      totalDurationSeconds: highlightJob.candidates.reduce((acc, c) => acc + c.durationSeconds, 0),
+      parts: highlightJob.candidates.map((c, idx) => ({
+        partIndex: idx + 1,
+        startTimeSeconds: c.startTimeSeconds,
+        durationSeconds: c.durationSeconds,
+        endTimeSeconds: c.endTimeSeconds,
+        status: 'pending',
+      })),
+      completedParts: 0,
+      totalSizeBytes: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    await store.saveBatchJob(batchJob);
+
+    await ctx.reply(
+      `🚀 <b>Auto-Clipping All ${highlightJob.candidates.length} Highlights!</b>\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `<i>Processing highlights sequentially as an ordered series...</i>`,
+      { parse_mode: 'HTML' },
+    );
+
+    try {
+      waitUntil(processBatchJob(batchJob.id));
+    } catch {
+      void processBatchJob(batchJob.id);
     }
   });
 

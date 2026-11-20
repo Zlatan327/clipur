@@ -8,7 +8,14 @@
  * Enforces per-user rate limiting (e.g. max 5 requests per minute).
  */
 
-import { ClipJob, ClipJobSchema, BatchJob, BatchJobSchema } from './schema.js';
+import {
+  ClipJob,
+  ClipJobSchema,
+  BatchJob,
+  BatchJobSchema,
+  HighlightJob,
+  HighlightJobSchema,
+} from './schema.js';
 import { logger } from './logger.js';
 
 export interface RateLimitResult {
@@ -26,6 +33,9 @@ export interface JobStore {
   getBatchJob(jobId: string): Promise<BatchJob | null>;
   updateBatchJob(jobId: string, updates: Partial<BatchJob>): Promise<BatchJob | null>;
   canUserStartBatch(userId: number): Promise<{ allowed: boolean; reason?: string }>;
+  saveHighlightJob(job: HighlightJob): Promise<void>;
+  getHighlightJob(jobId: string): Promise<HighlightJob | null>;
+  updateHighlightJob(jobId: string, updates: Partial<HighlightJob>): Promise<HighlightJob | null>;
   checkRateLimit(
     userId: number,
     maxRequests?: number,
@@ -40,6 +50,7 @@ export interface JobStore {
 class MemoryJobStore implements JobStore {
   private jobs = new Map<string, ClipJob>();
   private batchJobs = new Map<string, BatchJob>();
+  private highlightJobs = new Map<string, HighlightJob>();
   private userRequests = new Map<number, number[]>(); // userId -> timestamps[]
 
   async saveJob(job: ClipJob): Promise<void> {
@@ -116,6 +127,29 @@ class MemoryJobStore implements JobStore {
       }
     }
     return { allowed: true };
+  }
+
+  async saveHighlightJob(job: HighlightJob): Promise<void> {
+    const validated = HighlightJobSchema.parse(job);
+    this.highlightJobs.set(validated.id, validated);
+  }
+
+  async getHighlightJob(jobId: string): Promise<HighlightJob | null> {
+    return this.highlightJobs.get(jobId) || null;
+  }
+
+  async updateHighlightJob(jobId: string, updates: Partial<HighlightJob>): Promise<HighlightJob | null> {
+    const existing = this.highlightJobs.get(jobId);
+    if (!existing) return null;
+
+    const merged: HighlightJob = {
+      ...existing,
+      ...updates,
+      updatedAt: new Date().toISOString(),
+    };
+    const validated = HighlightJobSchema.parse(merged);
+    this.highlightJobs.set(jobId, validated);
+    return validated;
   }
 
   async checkRateLimit(
@@ -285,6 +319,37 @@ class UpstashRedisJobStore implements JobStore {
       }
     }
     return { allowed: true };
+  }
+
+  async saveHighlightJob(job: HighlightJob): Promise<void> {
+    const validated = HighlightJobSchema.parse(job);
+    const key = `highlight_job:${validated.id}`;
+    await this.fetchRedis(['SET', key, JSON.stringify(validated), 'EX', '604800']);
+  }
+
+  async getHighlightJob(jobId: string): Promise<HighlightJob | null> {
+    const raw = await this.fetchRedis<string | null>(['GET', `highlight_job:${jobId}`]);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      return HighlightJobSchema.parse(parsed);
+    } catch {
+      return null;
+    }
+  }
+
+  async updateHighlightJob(jobId: string, updates: Partial<HighlightJob>): Promise<HighlightJob | null> {
+    const existing = await this.getHighlightJob(jobId);
+    if (!existing) return null;
+
+    const merged: HighlightJob = {
+      ...existing,
+      ...updates,
+      updatedAt: new Date().toISOString(),
+    };
+    const validated = HighlightJobSchema.parse(merged);
+    await this.saveHighlightJob(validated);
+    return validated;
   }
 
   async checkRateLimit(

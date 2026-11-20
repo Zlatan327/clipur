@@ -18,17 +18,21 @@ import {
   QualityPreset,
 } from './schema.js';
 import { BatchPlan, parseBatchInstructions } from './batch.js';
+import { detectHighlightRequest } from './highlights.js';
 import { logger } from './logger.js';
 
 export interface ParseResult {
   success: boolean;
   isBatch?: boolean;
   batchPlan?: BatchPlan;
+  isHighlight?: boolean;
+  highlightCount?: number;
+  autoClip?: boolean;
   request?: ClipRequest;
   platform?: Platform;
   urlType?: UrlType;
   error?: string;
-  parserUsed?: 'deterministic' | 'llm' | 'default' | 'batch';
+  parserUsed?: 'deterministic' | 'llm' | 'default' | 'batch' | 'highlight';
 }
 
 /** Parses timestamp strings into total seconds. Supports "01:23:45", "12:34", "1h2m3s", "45s", "10secs", "120". */
@@ -453,7 +457,21 @@ export async function parseMessage(text: string, geminiApiKey?: string): Promise
     }
   }
 
-  // 4. Try deterministic parser first (fast-path)
+  // 4. Check for Highlight / Hype Detection Mode (Phase 8)
+  const highlightInfo = detectHighlightRequest(remainingText);
+  if (highlightInfo.isHighlight) {
+    return {
+      success: true,
+      isHighlight: true,
+      highlightCount: highlightInfo.requestedCount,
+      autoClip: highlightInfo.autoClip,
+      platform,
+      urlType,
+      parserUsed: 'highlight',
+    };
+  }
+
+  // 5. Try deterministic parser first (fast-path)
   const deterministicCandidate = parseDeterministic(text, validUrl, platform);
   let rawRequest: ClipRequest | null = deterministicCandidate;
   let parserUsed: 'deterministic' | 'llm' | 'default' | 'batch' = deterministicCandidate

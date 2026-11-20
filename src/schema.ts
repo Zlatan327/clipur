@@ -249,3 +249,31 @@ export const BatchJobSchema = z.object({
 });
 export type BatchJob = z.infer<typeof BatchJobSchema>;
 
+/** Schema for Highlight Detection Candidates & Jobs (Phase 8) */
+export const HighlightCandidateSchema = z.object({
+  candidateIndex: z.number().int().min(1).max(3),
+  startTimeSeconds: z.number().min(0),
+  durationSeconds: z.number().min(5).max(60),
+  endTimeSeconds: z.number().min(0),
+  score: z.number().min(0).max(100),
+  reason: z.string(),
+  signalType: z.enum(['chat', 'audio', 'hybrid']),
+  status: JobStatusSchema.default('pending'),
+  blobUrl: z.string().url().optional(),
+});
+export type HighlightCandidateItem = z.infer<typeof HighlightCandidateSchema>;
+
+export const HighlightJobSchema = z.object({
+  id: z.string(),
+  userId: z.number(),
+  chatId: z.number(),
+  sourceUrl: z.string(),
+  platform: PlatformSchema.default('twitch'),
+  status: JobStatusSchema.default('pending'),
+  candidates: z.array(HighlightCandidateSchema),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type HighlightJob = z.infer<typeof HighlightJobSchema>;
+
+
