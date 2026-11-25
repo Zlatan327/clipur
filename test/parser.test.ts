@@ -98,6 +98,34 @@ describe('Multi-Platform URL Validation & SSRF Prevention', () => {
     expect(validateMediaUrl('file:///etc/passwd').valid).toBe(false);
     expect(validateMediaUrl('javascript:alert(1)').valid).toBe(false);
   });
+
+  it('rejects reserved Twitch and Kick navigation paths and empty root URLs', () => {
+    expect(validateMediaUrl('https://twitch.tv/directory').valid).toBe(false);
+    expect(validateMediaUrl('https://twitch.tv/videos').valid).toBe(false);
+    expect(validateMediaUrl('https://twitch.tv/settings').valid).toBe(false);
+    expect(validateMediaUrl('https://twitch.tv/').valid).toBe(false);
+
+    expect(validateMediaUrl('https://kick.com/categories').valid).toBe(false);
+    expect(validateMediaUrl('https://kick.com/community').valid).toBe(false);
+    expect(validateMediaUrl('https://kick.com/').valid).toBe(false);
+    expect(validateMediaUrl('https://www.youtube.com/').valid).toBe(false);
+  });
+
+  it('accepts YouTube /live URLs without misclassifying /shorts paths containing "live"', () => {
+    const ytLive1 = validateMediaUrl('https://www.youtube.com/live/jfKfPfyJRdk');
+    expect(ytLive1.valid).toBe(true);
+    expect(ytLive1.platform).toBe('youtube');
+    expect(ytLive1.type).toBe('live');
+
+    const ytLive2 = validateMediaUrl('https://www.youtube.com/@LofiGirl/live');
+    expect(ytLive2.valid).toBe(true);
+    expect(ytLive2.platform).toBe('youtube');
+    expect(ytLive2.type).toBe('live');
+
+    const ytShortLive = validateMediaUrl('https://www.youtube.com/shorts/live_clip_123');
+    expect(ytShortLive.valid).toBe(true);
+    expect(ytShortLive.type).toBe('short');
+  });
 });
 
 describe('Timestamp Parsing (parseTimestampToSeconds)', () => {
@@ -319,5 +347,44 @@ describe('Full parseMessage Pipeline', () => {
     const res = await parseMessage('https://www.twitch.tv/videos/2301982312 8 parts 15s');
     expect(res.success).toBe(false);
     expect(res.error).toContain('Maximum allowed is 5 parts per batch');
+  });
+
+  it('parses live stream clipping requests ("last 30s", "clip last 15s", bare live URL)', async () => {
+    const liveTwitch = await parseMessage('https://twitch.tv/tarik last 30s');
+    expect(liveTwitch.success).toBe(true);
+    expect(liveTwitch.platform).toBe('twitch');
+    expect(liveTwitch.urlType).toBe('live');
+    expect(liveTwitch.request?.durationSeconds).toBe(30);
+
+    const liveKick = await parseMessage('https://kick.com/xqc clip last 15s');
+    expect(liveKick.success).toBe(true);
+    expect(liveKick.platform).toBe('kick');
+    expect(liveKick.urlType).toBe('live');
+    expect(liveKick.request?.durationSeconds).toBe(15);
+
+    const bareLive = await parseMessage('twitch.tv/tarik 15s');
+    expect(bareLive.success).toBe(true);
+    expect(bareLive.urlType).toBe('live');
+    expect(bareLive.sourceUrl).toBe('https://twitch.tv/tarik');
+    expect(bareLive.request?.durationSeconds).toBe(15);
+
+    const defaultLive = await parseMessage('https://twitch.tv/tarik');
+    expect(defaultLive.success).toBe(true);
+    expect(defaultLive.urlType).toBe('live');
+    expect(defaultLive.request?.durationSeconds).toBe(30);
+  });
+
+  it('gracefully rejects batch and highlight requests on ongoing live stream URLs', async () => {
+    const batchSplitLive = await parseMessage('https://twitch.tv/tarik 3 parts 10s');
+    expect(batchSplitLive.success).toBe(false);
+    expect(batchSplitLive.error).toContain('recorded VODs');
+
+    const batchRangesLive = await parseMessage('https://kick.com/xqc 0:10-0:20, 0:30-0:40');
+    expect(batchRangesLive.success).toBe(false);
+    expect(batchRangesLive.error).toContain('live streams');
+
+    const highlightLive = await parseMessage('https://twitch.tv/tarik highlights');
+    expect(highlightLive.success).toBe(false);
+    expect(highlightLive.error).toContain('Highlight detection scans recorded VODs');
   });
 });

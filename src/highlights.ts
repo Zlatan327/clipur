@@ -24,7 +24,7 @@ export const HYPE_KEYWORDS = [
   'sheesh',
   'clutch',
   'lets go',
-  'let\'s go',
+  "let's go",
   'w',
   'l',
   'gg',
@@ -32,6 +32,13 @@ export const HYPE_KEYWORDS = [
   'insane',
   'god',
 ] as const;
+
+// Precompiled word-boundary matchers prevent single-letter keywords ("w", "l")
+// from falsely matching inside ordinary words like "what" or "hello".
+const HYPE_KEYWORD_PATTERNS = HYPE_KEYWORDS.map((kw) => ({
+  kw,
+  regex: new RegExp(`\\b${kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i'),
+}));
 
 export interface ChatComment {
   offsetSeconds: number;
@@ -119,7 +126,10 @@ export function analyzeChatVelocity(
 }> {
   if (comments.length === 0) return [];
 
-  const buckets = new Map<number, { count: number; hypeCount: number; keywords: Map<string, number> }>();
+  const buckets = new Map<
+    number,
+    { count: number; hypeCount: number; keywords: Map<string, number> }
+  >();
 
   for (const c of comments) {
     const bucketIdx = Math.floor(c.offsetSeconds / bucketSizeSeconds) * bucketSizeSeconds;
@@ -130,9 +140,8 @@ export function analyzeChatVelocity(
     }
     b.count++;
 
-    const lower = c.text.toLowerCase();
-    for (const kw of HYPE_KEYWORDS) {
-      if (lower.includes(kw)) {
+    for (const { kw, regex } of HYPE_KEYWORD_PATTERNS) {
+      if (regex.test(c.text)) {
         b.hypeCount++;
         b.keywords.set(kw, (b.keywords.get(kw) || 0) + 1);
       }
@@ -149,8 +158,10 @@ export function analyzeChatVelocity(
 
   for (const [offsetSeconds, b] of buckets.entries()) {
     const velocityFactor = Math.min(b.count * 6, 60); // up to 60 pts
-    const hypeRatio = b.count > 0 ? b.hypeCount / b.count : 0;
-    const hypeFactor = Math.min(hypeRatio * 40, 40); // up to 40 pts
+    const hypeRatio = b.count > 0 ? Math.min(1, b.hypeCount / b.count) : 0;
+    // Scale hype ratio by message volume confidence so a lone "gg" cannot score as a surge
+    const volumeConfidence = Math.min(1, b.count / 5);
+    const hypeFactor = Math.min(hypeRatio * volumeConfidence * 40, 40); // up to 40 pts
     const score = Math.round(velocityFactor + hypeFactor);
 
     const sortedKeywords = Array.from(b.keywords.entries())
@@ -267,15 +278,15 @@ export function fuseAndRankCandidates(
   const selected: HighlightCandidate[] = [];
 
   for (const peak of combinedPeaks) {
-    const isOverlapping = selected.some((s) => Math.abs(s.startTimeSeconds - peak.offset) < 30);
+    // Pad start slightly (3s before peak) to capture the buildup
+    const candidateStart = Math.max(0, peak.offset - 3);
+    const isOverlapping = selected.some((s) => Math.abs(s.startTimeSeconds - candidateStart) < 30);
     if (!isOverlapping) {
-      // Pad start slightly (e.g. 3s before peak) to capture the buildup
-      const start = Math.max(0, peak.offset - 3);
       selected.push({
         candidateIndex: selected.length + 1,
-        startTimeSeconds: start,
+        startTimeSeconds: candidateStart,
         durationSeconds: clipDurationSeconds,
-        endTimeSeconds: start + clipDurationSeconds,
+        endTimeSeconds: candidateStart + clipDurationSeconds,
         score: peak.score,
         reason: peak.reason,
         signalType: peak.type,
@@ -356,8 +367,7 @@ export async function fetchTwitchVodComments(
 
     for (const e of edges) {
       if (e.node) {
-        const text =
-          e.node.message?.fragments?.map((f) => f.text || '').join(' ') || '';
+        const text = e.node.message?.fragments?.map((f) => f.text || '').join(' ') || '';
         comments.push({
           offsetSeconds: e.node.contentOffsetSeconds,
           text,

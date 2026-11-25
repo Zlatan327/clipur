@@ -36,6 +36,53 @@ export interface DownloadResult {
   error?: string;
 }
 
+/**
+ * Sanitizes raw downloader / subprocess errors so internal file paths, CLI args,
+ * and stack traces are never leaked to end users in Telegram.
+ */
+export function sanitizeDownloaderError(rawMsg: string, platform?: Platform): string {
+  // 1. Friendly platform-specific error mapping
+  if (/offline|is not currently live|does not exist/i.test(rawMsg)) {
+    return 'This channel is currently offline. You can clip past broadcasts using VOD links (e.g. https://twitch.tv/videos/...).';
+  }
+  if (
+    /429|Too Many Requests|Sign in to confirm|not a bot/i.test(rawMsg) &&
+    platform === 'youtube'
+  ) {
+    return 'YouTube is rate-limited or blocked from this serverless IP. Please try a shorter section or a Twitch/Kick link.';
+  }
+  if (/Video unavailable|Private video|This video is unavailable/i.test(rawMsg)) {
+    return 'Video is private, age-restricted, or unavailable.';
+  }
+  if (/(?:403|Forbidden|Cloudflare)/i.test(rawMsg) && platform === 'kick') {
+    return 'Kick blocked this request temporarily. Please check that the link is public and try again shortly.';
+  }
+
+  // 2. Strip Node stack traces and "Command failed: <path> <args>" header lines
+  let cleaned = rawMsg
+    .replace(/\r?\n\s+at\s+[\s\S]*/g, '')
+    .replace(/^Command failed:\s*[^\r\n]+\r?\n?/i, '')
+    .trim();
+
+  // 3. Extract explicit yt-dlp ERROR: line if present
+  const ytDlpErrorMatch = cleaned.match(/ERROR:\s*(?:\[[^\]]+\]\s*[^:]+:\s*)?([^\r\n]+)/);
+  if (ytDlpErrorMatch && ytDlpErrorMatch[1]) {
+    cleaned = ytDlpErrorMatch[1].trim();
+  }
+
+  // 4. Redact any remaining filesystem paths (Windows or Unix)
+  cleaned = cleaned
+    .replace(/[A-Za-z]:\\[^\s'"]+/g, '[internal]')
+    .replace(/\/(?:var|usr|home|tmp|app|opt)\/[^\s'"]+/g, '[internal]');
+
+  if (!cleaned) {
+    return 'Video extraction failed. Please verify the link is public and try again.';
+  }
+
+  // 5. Enforce concise message length
+  return cleaned.length > 240 ? `${cleaned.slice(0, 237)}...` : cleaned;
+}
+
 /** Resolves platform-specific yt-dlp binary path. */
 export function getYtDlpPath(): string {
   const isWin = process.platform === 'win32';
@@ -432,16 +479,16 @@ export async function downloadAndUploadClip(
       durationSeconds,
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const rawMsg = error instanceof Error ? error.message : String(error);
     logger.error('Failed to download or upload clip', {
       jobId,
-      error: message,
+      error: rawMsg,
       durationMs: Date.now() - startTime,
     });
 
     return {
       success: false,
-      error: message,
+      error: sanitizeDownloaderError(rawMsg, 'twitch'),
     };
   }
 }
@@ -545,16 +592,16 @@ export async function downloadAndUploadVod(
       durationSeconds: actualDuration,
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const rawMsg = error instanceof Error ? error.message : String(error);
     logger.error('Failed to process VOD clip', {
       jobId,
-      error: message,
+      error: rawMsg,
       durationMs: Date.now() - startTime,
     });
 
     return {
       success: false,
-      error: message,
+      error: sanitizeDownloaderError(rawMsg, 'twitch'),
     };
   }
 }
@@ -718,7 +765,7 @@ export async function downloadAndUploadKick(
 
     return {
       success: false,
-      error: `Kick error: ${rawMsg}`,
+      error: sanitizeDownloaderError(rawMsg, 'kick'),
     };
   }
 }
@@ -818,18 +865,9 @@ export async function downloadAndUploadYouTube(
     const rawMsg = error instanceof Error ? error.message : String(error);
     logger.error('Failed to process YouTube video', { jobId, error: rawMsg });
 
-    // Map YouTube errors to clean, friendly user messages per Phase 6 requirements
-    let cleanMessage = rawMsg;
-    if (rawMsg.includes('429') || rawMsg.includes('Too Many Requests') || rawMsg.includes('bot')) {
-      cleanMessage =
-        'YouTube is rate-limited or blocked from this serverless IP. Please try a shorter section or a Twitch/Kick link.';
-    } else if (rawMsg.includes('Video unavailable') || rawMsg.includes('Private video')) {
-      cleanMessage = 'YouTube video is private, age-restricted, or unavailable.';
-    }
-
     return {
       success: false,
-      error: cleanMessage,
+      error: sanitizeDownloaderError(rawMsg, 'youtube'),
     };
   }
 }
@@ -912,7 +950,10 @@ export async function downloadAndUploadLiveStream(
     }
 
     const m3u8 = await playlistRes.text();
-    const lines = m3u8.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const lines = m3u8
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
 
     // Parse sliding window segments
     const allSegments: Array<{ url: string; duration: number }> = [];
@@ -1004,15 +1045,9 @@ export async function downloadAndUploadLiveStream(
     const rawMsg = error instanceof Error ? error.message : String(error);
     logger.error('Failed to process live stream clip', { jobId, error: rawMsg });
 
-    let cleanMsg = rawMsg;
-    if (rawMsg.includes('offline') || rawMsg.includes('is not currently live')) {
-      cleanMsg =
-        'This channel is currently offline. You can clip past broadcasts using VOD links (e.g. https://twitch.tv/videos/...).';
-    }
-
     return {
       success: false,
-      error: cleanMsg,
+      error: sanitizeDownloaderError(rawMsg, platform),
     };
   }
 }

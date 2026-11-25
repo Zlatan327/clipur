@@ -67,13 +67,13 @@ export async function getBot(): Promise<Bot> {
         '• <code>https://clips.twitch.tv/...</code>\n' +
         '• <code>https://kick.com/.../videos/... 10secs</code>\n' +
         '• <code>https://twitch.tv/videos/... from 1:20 for 30s 720p</code>\n\n' +
-        '<b>Batch & Series Examples (Phase 7):</b>\n' +
+        '<b>Batch &amp; Series Examples:</b>\n' +
         '• <code>https://twitch.tv/videos/... 3 parts 15s</code>\n' +
         '• <code>https://kick.com/.../videos/... 0:10-0:25, 0:40-0:55</code>\n\n' +
-        '<b>Highlight Mode (Phase 8):</b>\n' +
+        '<b>Highlight Mode:</b>\n' +
         '• <code>https://twitch.tv/videos/... highlights</code>\n' +
         '• <code>https://kick.com/.../videos/... best moments</code>\n\n' +
-        '<b>Live Stream Clipping (Phase 9):</b>\n' +
+        '<b>Live Stream Clipping:</b>\n' +
         '• <code>https://twitch.tv/tarik 30s</code> (clips last 30s of live stream)\n' +
         '• <code>https://kick.com/xqc last 30s</code>\n\n' +
         '<b>Commands:</b>\n' +
@@ -99,13 +99,13 @@ export async function getBot(): Promise<Bot> {
         '🔴 <b>YouTube:</b> Beta Support\n' +
         '• Short public videos, clips, and shorts\n' +
         '• Protected against bot challenges & rate limits\n\n' +
-        '📦 <b>Batch & Series Clipper (Phase 7):</b> Active\n' +
+        '📦 <b>Batch &amp; Series Clipper:</b> Active\n' +
         '• Sequential splitting: <code>3 parts 15s</code>\n' +
         '• Range slicing: <code>0:10-0:25, 0:40-0:55</code>\n\n' +
-        '⚡ <b>Highlight Mode (Phase 8):</b> Active\n' +
+        '⚡ <b>Highlight Mode:</b> Active\n' +
         '• Multi-signal hype detection (Chat velocity + Audio spikes)\n' +
         '• Interactive Telegram Inline buttons (Clip #1, Clip #2, Auto-Clip)\n\n' +
-        '🔴 <b>Live Clipping (Phase 9):</b> Active (Best-Effort)\n' +
+        '🔴 <b>Live Clipping:</b> Active (Best-Effort)\n' +
         '• Captures sliding HLS window of active Twitch / Kick streams\n' +
         '• e.g. <code>https://twitch.tv/channel 30s</code>\n\n' +
         '💡 <i>Tip: Send any supported link with timestamp parameters!</i>',
@@ -154,8 +154,7 @@ export async function getBot(): Promise<Bot> {
 
       const partsBreakdown = batchJob.parts
         .map((p) => {
-          const statusIcon =
-            p.status === 'ready' ? '✅' : p.status === 'failed' ? '❌' : '⏳';
+          const statusIcon = p.status === 'ready' ? '✅' : p.status === 'failed' ? '❌' : '⏳';
           const sizeInfo = p.fileSizeBytes
             ? ` (${((p.fileSizeBytes || 0) / (1024 * 1024)).toFixed(1)} MB)`
             : '';
@@ -264,8 +263,7 @@ export async function getBot(): Promise<Bot> {
       const now = new Date().toISOString();
       const batchJobId = crypto.randomUUID();
 
-      const rawUrls = extractUrls(text);
-      const sourceUrl = rawUrls[0]!;
+      const sourceUrl = parseResult.sourceUrl || extractUrls(text)[0]!;
 
       const batchJob: BatchJob = {
         id: batchJobId,
@@ -340,8 +338,7 @@ export async function getBot(): Promise<Bot> {
 
     // ── Highlight / Hype Detection Flow (Phase 8) ─────────────────
     if (parseResult.isHighlight) {
-      const rawUrls = extractUrls(text);
-      const sourceUrl = rawUrls[0]!;
+      const sourceUrl = parseResult.sourceUrl || extractUrls(text)[0]!;
       const platform = parseResult.platform || 'twitch';
       const count = parseResult.highlightCount || 2;
 

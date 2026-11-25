@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { getJobStore } from '../src/storage.js';
-import { ClipJob, ClipJobSchema } from '../src/schema.js';
+import { BatchJob, ClipJob, ClipJobSchema, HighlightJob } from '../src/schema.js';
 
 describe('Job Storage & Rate Limiting', () => {
   const store = getJobStore();
@@ -69,5 +69,88 @@ describe('Job Storage & Rate Limiting', () => {
     };
 
     expect(() => ClipJobSchema.parse(invalidJob)).toThrow();
+  });
+
+  it('saves, updates, and enforces single-active-batch lock for BatchJob', async () => {
+    const batchUserId = 888888888;
+    expect((await store.canUserStartBatch(batchUserId)).allowed).toBe(true);
+
+    const now = new Date().toISOString();
+    const batchJob: BatchJob = {
+      id: 'batch-test-1',
+      userId: batchUserId,
+      chatId: batchUserId,
+      sourceUrl: 'https://www.twitch.tv/videos/2932584079',
+      platform: 'twitch',
+      urlType: 'vod',
+      quality: '720p',
+      status: 'processing',
+      totalParts: 2,
+      totalDurationSeconds: 20,
+      parts: [
+        {
+          partIndex: 1,
+          startTimeSeconds: 0,
+          durationSeconds: 10,
+          endTimeSeconds: 10,
+          status: 'ready',
+        },
+        {
+          partIndex: 2,
+          startTimeSeconds: 10,
+          durationSeconds: 10,
+          endTimeSeconds: 20,
+          status: 'pending',
+        },
+      ],
+      completedParts: 1,
+      totalSizeBytes: 5000000,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    await store.saveBatchJob(batchJob);
+    const retrieved = await store.getBatchJob('batch-test-1');
+    expect(retrieved?.totalParts).toBe(2);
+
+    // Concurrent batch for same user should be rejected while active
+    const blocked = await store.canUserStartBatch(batchUserId);
+    expect(blocked.allowed).toBe(false);
+
+    // Completing the batch releases the lock
+    await store.updateBatchJob('batch-test-1', { status: 'ready', completedParts: 2 });
+    expect((await store.canUserStartBatch(batchUserId)).allowed).toBe(true);
+  });
+
+  it('saves and retrieves a HighlightJob', async () => {
+    const now = new Date().toISOString();
+    const hlJob: HighlightJob = {
+      id: 'hl-test-1',
+      userId: 777777777,
+      chatId: 777777777,
+      sourceUrl: 'https://www.twitch.tv/videos/2932584079',
+      platform: 'twitch',
+      status: 'ready',
+      candidates: [
+        {
+          candidateIndex: 1,
+          startTimeSeconds: 117,
+          durationSeconds: 20,
+          endTimeSeconds: 137,
+          score: 95,
+          reason: 'Chat velocity surge ("POG") + Audio loudness spike',
+          signalType: 'hybrid',
+          status: 'pending',
+        },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    await store.saveHighlightJob(hlJob);
+    const retrieved = await store.getHighlightJob('hl-test-1');
+    expect(retrieved).not.toBeNull();
+    expect(retrieved?.candidates[0]?.score).toBe(95);
+    expect(retrieved?.candidates[0]?.signalType).toBe('hybrid');
   });
 });

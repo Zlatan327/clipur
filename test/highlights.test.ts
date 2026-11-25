@@ -80,7 +80,7 @@ describe('Golden Evaluation Dataset — Audio Energy Spikes', () => {
     // Loudness explosion at 240s (RMS 0.78, > 6x baseline)
     { offsetSeconds: 240, rms: 0.78 },
     { offsetSeconds: 250, rms: 0.13 },
-    { offsetSeconds: 300, rms: 0.10 },
+    { offsetSeconds: 300, rms: 0.1 },
   ];
 
   it('detects audio explosion and calculates spike ratio', () => {
@@ -122,5 +122,35 @@ describe('Multi-Signal Fusion & Temporal Deduplication', () => {
     // Next candidates should be the 400s chat peak and 250s audio peak
     const candidateOffsets = candidates.map((c) => Math.round(c.startTimeSeconds));
     expect(candidateOffsets).toContain(117);
+  });
+
+  it('does not falsely match single-letter keywords ("w", "l") inside ordinary words', () => {
+    const normalChat: ChatComment[] = [
+      { offsetSeconds: 10, text: 'hello streamer welcome back' },
+      { offsetSeconds: 11, text: 'what level are we playing' },
+      { offsetSeconds: 12, text: 'cool musicplaylist' },
+      { offsetSeconds: 13, text: 'will this work later' },
+      { offsetSeconds: 14, text: 'always watching live' },
+    ];
+
+    const buckets = analyzeChatVelocity(normalChat, 10);
+    expect(buckets).toHaveLength(1);
+    expect(buckets[0]?.hypeKeywordCount).toBe(0);
+    expect(buckets[0]?.topKeywords).toEqual([]);
+  });
+
+  it('does not score a lone single-message hype keyword as a velocity surge', () => {
+    const lonelyMessage: ChatComment[] = [{ offsetSeconds: 50, text: 'gg' }];
+    const buckets = analyzeChatVelocity(lonelyMessage, 10);
+    expect(buckets[0]?.hypeScore).toBeLessThan(35);
+
+    const candidates = fuseAndRankCandidates(buckets, [], 3, 20);
+    expect(candidates).toHaveLength(0);
+  });
+
+  it('handles empty comment and audio arrays safely', () => {
+    expect(analyzeChatVelocity([])).toEqual([]);
+    expect(analyzeAudioEnergy([])).toEqual([]);
+    expect(fuseAndRankCandidates([], [], 3, 20)).toEqual([]);
   });
 });

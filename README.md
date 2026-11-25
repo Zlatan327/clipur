@@ -1,25 +1,37 @@
-# Clipur 🎬
+# Clipur v2 🎬
 
-> A production-grade Telegram bot hosted on Vercel Serverless that clips Twitch livestreams and VODs, converts them into MP4 containers in-memory, and delivers native video messages directly into Telegram.
+> A production-grade, multi-platform Telegram bot hosted on Vercel Serverless that captures clips, VOD segments, batches, highlight moments, and live stream windows from **Twitch**, **Kick**, and **YouTube (Beta)**, transmuxes them into MP4 containers in-memory, and delivers native playable videos directly into Telegram.
 
+[![Version](https://img.shields.io/badge/Version-2.0.0-purple)](https://github.com/Zlatan327/clipur)
 [![Live on Telegram](https://img.shields.io/badge/Telegram-@clipur__bot-blue?logo=telegram)](https://t.me/clipur_bot)
 [![Vercel Deployment](https://img.shields.io/badge/Vercel-Deployed-black?logo=vercel)](https://clipur-omega.vercel.app)
-[![Tests Passing](https://img.shields.io/badge/Vitest-34%20passed-brightgreen?logo=vitest)](https://github.com/Zlatan327/clipur)
+[![Tests Passing](https://img.shields.io/badge/Vitest-85%20passed-brightgreen?logo=vitest)](https://github.com/Zlatan327/clipur)
 [![TypeScript Strict](https://img.shields.io/badge/TypeScript-Strict-blue?logo=typescript)](https://www.typescriptlang.org)
 
 ---
 
 ## ✨ Features
 
-- **Direct Twitch Clip Downloading**: Resolves official signed CloudFront stream URLs directly via Twitch GraphQL.
-- **Twitch VOD Slicing**: Slices multi-hour Twitch VODs by downloading only the exact HLS `.ts` chunks corresponding to your requested timestamp window (e.g. `from 0:30 for 15s`).
-- **Pure-JS In-Memory Transmuxing**: Uses `mux.js` to remux MPEG-TS chunks into standard MP4 containers in-memory with sub-second latency — zero Python or external binary dependencies.
-- **Native Telegram Video Delivery**: Delivers videos directly via `bot.api.sendVideo()` with streaming enabled so you can watch, scrub, and save clips right in Telegram.
-- **Smart Fallback**: Automatically provides high-speed Vercel Blob CDN download links for files $> 45\text{ MB}$.
-- **Interactive Inline Buttons**: Action buttons (`⬇️ Download MP4`, `📺 Source on Twitch`) attached directly to video deliveries.
-- **Dual-Layer Security Gates**: Webhook URL path secret + timing-safe `x-telegram-bot-api-secret-token` header validation to reject spoofed requests.
-- **SSRF Protection & Rate Limiting**: Domain allowlist restricted strictly to official Twitch endpoints; 5 requests/min sliding-window rate limiter per user.
-- **Automated Lifecycle Cleanup**: Scheduled daily cron (`0 3 * * *`) that prunes temporary blobs older than 24 hours from Vercel Blob storage.
+### Multi-Platform Video Capture
+- **Twitch (Full Support)**:
+  - Official Clips via Twitch GraphQL signed CloudFront streams.
+  - Multi-hour VOD slicing via Usher HLS playlists and pure-JS `.ts` segment transmuxing.
+- **Kick (Full Support)**:
+  - Clips and VODs via isolated `yt-dlp` manifest resolution + HLS byte-range/segment slicing and `mux.js` transmuxing.
+- **YouTube (Beta Support)**:
+  - Public short videos, clips, and Shorts with graceful serverless IP bot-challenge / rate-limit protection.
+
+### Intelligent Clipping Modes
+- **Single & Natural Language Clipping**: Send exact timestamps (`0:30 15s`, `10secs`, `from 1:20 for 30s 480p`) or natural phrasing parsed with deterministic fast-paths and optional Gemini structured fallback.
+- **Batch & Series Clipper**: Split a VOD into sequential parts (`3 parts 15s`, `every 15s for 3 parts`) or slice multiple explicit ranges (`0:10-0:25, 0:40-0:55`, `2 parts 0:05-0:15, 0:25-0:35`) delivered in order (up to 5 parts / 180s total).
+- **Highlight Detection Mode**: Analyzes Twitch chat velocity + word-boundary hype keywords (`POG`, `KEKW`, `CLIP IT`, `W`, `L`) and audio energy spikes to surface top highlight moments with interactive inline buttons (`Clip #1`, `Clip #2`, `Auto-Clip All`).
+- **Live Stream Clipping (Best-Effort)**: Clips the trailing 5s–45s (default 30s) directly from ongoing Twitch or Kick live HLS sliding windows (`https://twitch.tv/tarik 30s`, `https://kick.com/xqc last 30s`) with zero background daemons and clean offline detection.
+
+### Delivery, Security & Operations
+- **Pure-JS In-Memory Transmuxing**: Uses `mux.js` to remux MPEG-TS chunks into MP4 containers with `ftyp` magic-byte verification.
+- **Native Telegram Delivery + Smart Fallback**: Files $\le 20\text{ MB}$ stream inline via `bot.api.sendVideo()`; larger clips (up to $48\text{ MB}$) automatically deliver high-speed Vercel Blob CDN links with inline action buttons (`⬇️ Download MP4`, `📺 Source`).
+- **Dual-Layer Security & SSRF Protection**: Webhook path secret + timing-safe `x-telegram-bot-api-secret-token` header check, strict multi-platform domain allowlists, error sanitization, and 5 req/min per-user rate limiting.
+- **Automated Lifecycle Cleanup**: Scheduled daily Vercel Cron (`0 3 * * *`) purging blobs older than 24 hours.
 
 ---
 
@@ -28,25 +40,34 @@
 ```
 Telegram Cloud  ──HTTPS Webhook──>  Vercel Serverless (/api/webhook/[SECRET])
                                             │
-                                  waitUntil() Background Task
-                                            │
-                    ┌───────────────────────┴───────────────────────┐
-                    ▼                                               ▼
-          Twitch Clips (GQL)                              Twitch VODs (HLS)
-          Signed MP4 Stream                         Target .ts Segment Chunks
-                    │                                               │
-                    │                                      mux.js Transmuxer
-                    │                                               │
-                    └───────────────────────┬───────────────────────┘
-                                            ▼
-                                  MP4 Container Verify
-                                            │
-                                  Vercel Blob Storage
-                                            │
-                                  bot.api.sendVideo()
-                                            │
-                                            ▼
-                                  User on Telegram App
+                                  waitUntil() Background Jobs
+                                 ┌──────────┴──────────┐
+                                 ▼                     ▼
+                       Single / Live Clip       Batch / Highlight Series
+                       (src/processor.ts)       (src/batchProcessor.ts)
+                                 │                     │
+           ┌─────────────────────┼──────────┬──────────┴────────────┐
+           ▼                     ▼          ▼                       ▼
+     Twitch GQL/HLS          Kick HLS   YouTube (Beta)      Live Sliding HLS
+     (Clips & VODs)         (M3U8/TS)  (Android/iOS CDN)    (Twitch / Kick)
+           │                     │          │                       │
+           └──────────┬──────────┘          │                       │
+                      ▼                     │                       │
+            mux.js Pure-JS Transmuxer ◄─────┴───────────────────────┘
+                      │
+                      ▼
+            MP4 Container Verify (ftyp + <= 48 MB)
+                      │
+                      ▼
+            Vercel Blob Storage (Public CDN)
+                      │
+          ┌───────────┴───────────┐
+          ▼ <= 20 MB              ▼ > 20 MB
+  bot.api.sendVideo()      CDN Download Link Card
+          │                       │
+          └───────────┬───────────┘
+                      ▼
+            User on Telegram App
 ```
 
 ---
@@ -54,9 +75,9 @@ Telegram Cloud  ──HTTPS Webhook──>  Vercel Serverless (/api/webhook/[SEC
 ## 🚀 Quick Start
 
 ### 1. Prerequisites
-- Node.js 22+
+- Node.js 20+
 - A Telegram bot token from [@BotFather](https://t.me/BotFather)
-- A [Vercel](https://vercel.com) account
+- A [Vercel](https://vercel.com) account with Blob storage enabled
 
 ### 2. Clone & Install
 ```bash
@@ -83,23 +104,24 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 | `TELEGRAM_SECRET_TOKEN` | Secret string verified in incoming Telegram request headers |
 | `BASE_URL` | Deployment base URL (e.g. `https://clipur-omega.vercel.app`) |
 | `BLOB_READ_WRITE_TOKEN` | Vercel Blob read-write access token |
-| `CRON_SECRET` | *(Optional)* Secret for authorizing `/api/cron/cleanup` |
 | `GEMINI_API_KEY` | *(Optional)* Google Gemini API key for natural language parsing fallback |
+| `CRON_SECRET` | *(Optional)* Secret for authorizing `/api/cron/cleanup` |
 
-### 4. Run Tests & Typechecks
+### 4. Run Checks & Tests
 ```bash
 npm run typecheck    # TypeScript strict check (tsc --noEmit)
-npm test             # Run 34 unit tests via Vitest
-npm run format       # Prettier code formatting
+npm test             # Run 85 unit & regression tests via Vitest
+npm run lint         # ESLint check across src/, api/, scripts/
+npm run format:check # Prettier formatting check
 ```
 
 ### 5. Deploy & Register Webhook
 ```bash
 # Deploy to Vercel Production
-npx vercel --prod
+npx vercel --prod --yes
 
 # Register Webhook with Telegram
-npx tsx scripts/set-webhook.ts
+npm run set-webhook
 ```
 
 ---
@@ -108,32 +130,40 @@ npx tsx scripts/set-webhook.ts
 
 In your chat with [@clipur_bot](https://t.me/clipur_bot):
 
-- **Bare Twitch Clip:**
+- **Twitch Clip or VOD:**
   ```text
   https://clips.twitch.tv/AlertWimpyDogeBCouch-u7VJ1kXWw72CzBhk
-  ```
-- **VOD with Start Time & Duration:**
-  ```text
   https://www.twitch.tv/videos/2932584079 0:30 15s
+  twitch.tv/kaicenat/v/2932305259 10secs
   ```
-- **Twitch Mobile Link:**
+- **Kick VOD / Clip:**
   ```text
-  twitch.tv/kaicenat/v/2932305259 30s
+  https://kick.com/xqc/videos/01a1f59e-bb58-7ee4-a5ad-0a97dc718b1a 10 secs 480p
   ```
-- **Natural Language Parsing:**
+- **Batch & Series Splitting:**
   ```text
-  Clip from 1:20 for 10s in 720p https://www.twitch.tv/videos/2932584079
+  https://www.twitch.tv/videos/2932584079 3 parts 15s
+  https://www.twitch.tv/videos/2932584079 2 parts 0:05-0:15, 0:25-0:35
   ```
-- **Check Status of Any Job:**
+- **Highlight / Hype Mode:**
   ```text
-  /status <jobId>
+  https://www.twitch.tv/videos/2932584079 highlights
   ```
+- **Live Stream Clipping (Twitch & Kick):**
+  ```text
+  https://twitch.tv/tarik 30s
+  https://kick.com/xqc last 30s
+  ```
+- **Bot Commands:**
+  - `/start` — Quick start examples
+  - `/capabilities` — Platform & mode support matrix
+  - `/status <jobId>` — Inspect progress of a single clip or batch job
 
 ---
 
 ## 📖 Production Operations Runbook
 
-For operational guidelines, token rotation procedures, log inspection, and troubleshooting, read the [Operations Runbook](docs/runbook.md).
+For operational guidelines, token rotation procedures, log inspection, and incident playbooks, read the [Operations Runbook](docs/runbook.md).
 
 ---
 

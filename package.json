@@ -1,8 +1,8 @@
 {
   "name": "clipur",
-  "version": "0.1.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Telegram bot for clipping Twitch videos, deployed on Vercel",
+  "description": "Multi-platform Telegram video clipping bot for Twitch, Kick, and YouTube deployed on Vercel Serverless",
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
@@ -17,7 +17,10 @@
   "keywords": [
     "telegram",
     "twitch",
+    "kick",
+    "youtube",
     "clip",
+    "hls",
     "bot"
   ],
   "author": "",

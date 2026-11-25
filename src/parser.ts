@@ -29,10 +29,22 @@ export interface ParseResult {
   highlightCount?: number;
   autoClip?: boolean;
   request?: ClipRequest;
+  sourceUrl?: string;
   platform?: Platform;
   urlType?: UrlType;
   error?: string;
   parserUsed?: 'deterministic' | 'llm' | 'default' | 'batch' | 'highlight';
+}
+
+/** Strips a validated URL (with or without scheme/trailing slash) from user text. */
+function stripUrlFromText(text: string, validatedUrl: string): string {
+  const withoutScheme = validatedUrl.replace(/^https?:\/\//i, '');
+  const withoutTrailingSlash = withoutScheme.replace(/\/+$/, '');
+  return text
+    .replace(validatedUrl, '')
+    .replace(withoutScheme, '')
+    .replace(withoutTrailingSlash, '')
+    .trim();
 }
 
 /** Parses timestamp strings into total seconds. Supports "01:23:45", "12:34", "1h2m3s", "45s", "10secs", "120". */
@@ -135,8 +147,8 @@ export function parseDeterministic(
     // Ignore URL parse error
   }
 
-  // Remove the URL from the text to isolate instructions
-  let textWithoutUrl = text.replace(validatedUrl, '').trim();
+  // Remove the URL from the text to isolate instructions (handles both full and bare URLs)
+  let textWithoutUrl = stripUrlFromText(text, validatedUrl);
   const quality = extractQuality(textWithoutUrl);
 
   // Remove quality tokens from instruction text so they don't get mixed with times
@@ -436,11 +448,18 @@ export async function parseMessage(text: string, geminiApiKey?: string): Promise
     // Ignore URL parse error
   }
 
-  const remainingText = text.replace(validUrl, '').trim();
+  const remainingText = stripUrlFromText(text, validUrl);
 
-  // 3. Check for Batch / Series Request (Phase 7)
+  // 3. Check for Batch / Series Request
   const batchResult = parseBatchInstructions(remainingText, urlTimestampSeconds);
   if (batchResult.isBatch) {
+    if (urlType === 'live') {
+      return {
+        success: false,
+        error:
+          '❌ Batch splitting and time-range series are only supported for recorded VODs, not ongoing live streams. Try clipping the last 30s instead!',
+      };
+    }
     if (batchResult.error) {
       return {
         success: false,
@@ -452,6 +471,7 @@ export async function parseMessage(text: string, geminiApiKey?: string): Promise
         success: true,
         isBatch: true,
         batchPlan: batchResult.plan,
+        sourceUrl: validUrl,
         platform,
         urlType,
         parserUsed: 'batch',
@@ -459,14 +479,22 @@ export async function parseMessage(text: string, geminiApiKey?: string): Promise
     }
   }
 
-  // 4. Check for Highlight / Hype Detection Mode (Phase 8)
+  // 4. Check for Highlight / Hype Detection Mode
   const highlightInfo = detectHighlightRequest(remainingText);
   if (highlightInfo.isHighlight) {
+    if (urlType === 'live') {
+      return {
+        success: false,
+        error:
+          '❌ Highlight detection scans recorded VODs. For an ongoing live stream, try clipping the last 30s directly (e.g. "last 30s").',
+      };
+    }
     return {
       success: true,
       isHighlight: true,
       highlightCount: highlightInfo.requestedCount,
       autoClip: highlightInfo.autoClip,
+      sourceUrl: validUrl,
       platform,
       urlType,
       parserUsed: 'highlight',
@@ -514,6 +542,7 @@ export async function parseMessage(text: string, geminiApiKey?: string): Promise
   return {
     success: true,
     request: validationResult.data,
+    sourceUrl: validUrl,
     platform,
     urlType,
     parserUsed,

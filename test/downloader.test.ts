@@ -5,6 +5,7 @@ import {
   verifyMp4MagicBytes,
   parseHlsMasterPlaylist,
   parseHlsSegmentList,
+  sanitizeDownloaderError,
 } from '../src/downloader.js';
 
 describe('Downloader Module (Phase 2 & 3)', () => {
@@ -124,7 +125,10 @@ chunk5.ts
 chunk6.ts
     `.trim();
 
-    const lines = liveM3u8.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const lines = liveM3u8
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
     const allSegments: Array<{ url: string; duration: number }> = [];
     let curDur = 0;
     for (const l of lines) {
@@ -149,5 +153,52 @@ chunk6.ts
     expect(selected[0]?.url).toBe('chunk4.ts');
     expect(selected[1]?.url).toBe('chunk5.ts');
     expect(selected[2]?.url).toBe('chunk6.ts');
+  });
+
+  it('sanitizes yt-dlp stderr, stack traces, and filesystem paths from user errors', () => {
+    const rawSubprocessErr =
+      'Command failed: C:\\Users\\Admin\\Downloads\\clipur\\bin\\yt-dlp.exe -g https://kick.com/foo\n' +
+      'ERROR: [kick:clip] foo: Connection timed out\n' +
+      '    at ChildProcess.exithandler (node:child_process:422:12)';
+
+    const cleaned = sanitizeDownloaderError(rawSubprocessErr, 'kick');
+    expect(cleaned).not.toContain('Command failed');
+    expect(cleaned).not.toContain('C:\\Users');
+    expect(cleaned).not.toContain('ChildProcess');
+    expect(cleaned).toBe('Connection timed out');
+
+    const offlineErr = sanitizeDownloaderError(
+      'ERROR: [kick:live] xqc: The channel is not currently live',
+      'kick',
+    );
+    expect(offlineErr).toContain('currently offline');
+
+    const ytBotErr = sanitizeDownloaderError(
+      "ERROR: [youtube] ukOTVfR2_k4: Sign in to confirm you're not a bot",
+      'youtube',
+    );
+    expect(ytBotErr).toContain('rate-limited or blocked');
+
+    const unixPathErr = sanitizeDownloaderError('ENOENT: /var/task/bin/yt-dlp_linux missing');
+    expect(unixPathErr).not.toContain('/var/task');
+    expect(unixPathErr).toContain('[internal]');
+
+    const longErr = sanitizeDownloaderError('A'.repeat(300));
+    expect(longErr.length).toBeLessThanOrEqual(240);
+    expect(longErr.endsWith('...')).toBe(true);
+  });
+
+  it('falls back safely for short buffers in verifyMp4MagicBytes and missing quality variants', () => {
+    expect(verifyMp4MagicBytes(Buffer.alloc(4))).toBe(false);
+    expect(verifyMp4MagicBytes(Buffer.alloc(0))).toBe(false);
+
+    const minimalMaster = `
+#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=3436225,RESOLUTION=1280x720,VIDEO="720p60"
+https://cdn.example.com/720p60/index-dvr.m3u8
+    `.trim();
+    expect(parseHlsMasterPlaylist(minimalMaster, '360p')).toBe(
+      'https://cdn.example.com/720p60/index-dvr.m3u8',
+    );
   });
 });

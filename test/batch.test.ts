@@ -119,7 +119,9 @@ describe('Batch Constraints & Resource Gates (validateBatchPlan)', () => {
     const plan = planSequentialSplit(4, 50, 0);
     const result = validateBatchPlan(plan);
     expect(result.valid).toBe(false);
-    expect(result.error).toContain(`exceeds the maximum allowed ${MAX_TOTAL_BATCH_DURATION_SECONDS}s`);
+    expect(result.error).toContain(
+      `exceeds the maximum allowed ${MAX_TOTAL_BATCH_DURATION_SECONDS}s`,
+    );
   });
 });
 
@@ -181,5 +183,22 @@ describe('Natural Language Batch Instruction Parser (parseBatchInstructions)', (
     expect(parseBatchInstructions('0:30 15s').isBatch).toBe(false);
     expect(parseBatchInstructions('from 1:00 for 30s').isBatch).toBe(false);
     expect(parseBatchInstructions('').isBatch).toBe(false);
+  });
+
+  it('parses "every 15s for 3 parts" phrasing with URL start offset', () => {
+    const res = parseBatchInstructions('every 15s for 3 parts', 120);
+    expect(res.isBatch).toBe(true);
+    expect(res.plan?.totalParts).toBe(3);
+    expect(res.plan?.parts[0]?.startTimeSeconds).toBe(120);
+    expect(res.plan?.parts[1]?.startTimeSeconds).toBe(135);
+    expect(res.plan?.parts[2]?.startTimeSeconds).toBe(150);
+  });
+
+  it('clamps individual part durations within [5s, 60s]', () => {
+    const shortSplit = planSequentialSplit(2, 2, 0);
+    expect(shortSplit.parts[0]?.durationSeconds).toBe(5);
+
+    const longSplit = planSequentialSplit(2, 90, 0);
+    expect(longSplit.parts[0]?.durationSeconds).toBe(60);
   });
 });

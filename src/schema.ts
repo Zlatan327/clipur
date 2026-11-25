@@ -144,9 +144,8 @@ export function validateMediaUrl(rawUrl: string): ValidatedMediaInfo {
     if (isYouTube) {
       const pathname = parsed.pathname;
 
-      // youtube.com/watch?v=<id> or youtu.be/<id>
-      // Check if explicitly marked /live or /@channel/live
-      if (pathname.includes('/live')) {
+      // youtube.com/live/<id> or youtube.com/@channel/live
+      if (/\/live(?:\/|$)/.test(pathname)) {
         return { valid: true, url: parsed.toString(), platform: 'youtube', type: 'live' };
       }
 
@@ -306,5 +305,3 @@ export const HighlightJobSchema = z.object({
   updatedAt: z.string(),
 });
 export type HighlightJob = z.infer<typeof HighlightJobSchema>;
-
-
