@@ -1,9 +1,12 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
-    "api/**/*.ts": {
+    "api/webhook/*.ts": {
       "maxDuration": 60,
-      "includeFiles": "bin/**"
+      "includeFiles": "{bin/yt-dlp_linux,node_modules/ffmpeg-static/ffmpeg}"
+    },
+    "api/cron/*.ts": {
+      "maxDuration": 60
     }
   },
   "crons": [

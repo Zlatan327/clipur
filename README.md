@@ -5,7 +5,7 @@
 [![Version](https://img.shields.io/badge/Version-2.0.0-purple)](https://github.com/Zlatan327/clipur)
 [![Live on Telegram](https://img.shields.io/badge/Telegram-@clipur__bot-blue?logo=telegram)](https://t.me/clipur_bot)
 [![Vercel Deployment](https://img.shields.io/badge/Vercel-Deployed-black?logo=vercel)](https://clipur-omega.vercel.app)
-[![Tests Passing](https://img.shields.io/badge/Vitest-85%20passed-brightgreen?logo=vitest)](https://github.com/Zlatan327/clipur)
+[![Tests Passing](https://img.shields.io/badge/Vitest-94%20passed-brightgreen?logo=vitest)](https://github.com/Zlatan327/clipur)
 [![TypeScript Strict](https://img.shields.io/badge/TypeScript-Strict-blue?logo=typescript)](https://www.typescriptlang.org)
 
 ---
@@ -21,10 +21,13 @@
 - **YouTube (Beta Support)**:
   - Public short videos, clips, and Shorts with graceful serverless IP bot-challenge / rate-limit protection.
 
-### Intelligent Clipping Modes
+### Intelligent Clipping & Social Sizing
 - **Single & Natural Language Clipping**: Send exact timestamps (`0:30 15s`, `10secs`, `from 1:20 for 30s 480p`) or natural phrasing parsed with deterministic fast-paths and optional Gemini structured fallback.
+- **Social-Ready Sizing (`9:16` / `1:1`)**: Request vertical Reels/Shorts/TikTok clips (`"vertical"`, `"for ig reels"`, `"youtube shorts size"`, `"9:16"`) or square posts (`"square"`, `"1:1"`) — automatically centre-cropped via bundled FFmpeg (`ffmpeg-static`).
 - **Batch & Series Clipper**: Split a VOD into sequential parts (`3 parts 15s`, `every 15s for 3 parts`) or slice multiple explicit ranges (`0:10-0:25, 0:40-0:55`, `2 parts 0:05-0:15, 0:25-0:35`) delivered in order (up to 5 parts / 180s total).
-- **Highlight Detection Mode**: Analyzes Twitch chat velocity + word-boundary hype keywords (`POG`, `KEKW`, `CLIP IT`, `W`, `L`) and audio energy spikes to surface top highlight moments with interactive inline buttons (`Clip #1`, `Clip #2`, `Auto-Clip All`).
+- **Two-Stage Highlight Detection (Twitch VODs)**:
+  - **Stage 1**: Bounded multi-offset GQL chat sampling across the VOD, normalized against that VOD's own baseline rate (rejecting flat chatter, intros, bot commands, and resub spam).
+  - **Stage 2**: Strict Gemini re-ranking on only the Top 8–12 shortlist candidates, scoring reaction, clutch skill, crowd energy, comedy, and clip-worthiness with transparent breakdowns (or clean VOD-baseline peaks when no API key is configured; zero fake timestamps).
 - **Live Stream Clipping (Best-Effort)**: Clips the trailing 5s–45s (default 30s) directly from ongoing Twitch or Kick live HLS sliding windows (`https://twitch.tv/tarik 30s`, `https://kick.com/xqc last 30s`) with zero background daemons and clean offline detection.
 
 ### Delivery, Security & Operations
@@ -105,12 +108,13 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 | `BASE_URL` | Deployment base URL (e.g. `https://clipur-omega.vercel.app`) |
 | `BLOB_READ_WRITE_TOKEN` | Vercel Blob read-write access token |
 | `GEMINI_API_KEY` | *(Optional)* Google Gemini API key for natural language parsing fallback |
+| `ENABLE_HIGHLIGHT_V2` | *(Optional)* Set `"false"` to revert highlight detection to the legacy single-page heuristic (defaults to two-stage v2) |
 | `CRON_SECRET` | *(Optional)* Secret for authorizing `/api/cron/cleanup` |
 
 ### 4. Run Checks & Tests
 ```bash
 npm run typecheck    # TypeScript strict check (tsc --noEmit)
-npm test             # Run 85 unit & regression tests via Vitest
+npm test             # Run 94 unit, cropper & highlight eval tests via Vitest
 npm run lint         # ESLint check across src/, api/, scripts/
 npm run format:check # Prettier formatting check
 ```

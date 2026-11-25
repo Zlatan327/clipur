@@ -4,9 +4,13 @@ import {
   analyzeChatVelocity,
   analyzeAudioEnergy,
   fuseAndRankCandidates,
+  generateObjectiveShortlist,
+  computeFinalHighlightScore,
+  rerankShortlistWithGemini,
   ChatComment,
   AudioEnergyBucket,
 } from '../src/highlights.js';
+import { LABELED_EVAL_VODS } from './fixtures/eval-vods.js';
 
 describe('Highlight Detection Trigger Parser (detectHighlightRequest)', () => {
   it('detects natural language highlight triggers', () => {
@@ -152,5 +156,106 @@ describe('Multi-Signal Fusion & Temporal Deduplication', () => {
     expect(analyzeChatVelocity([])).toEqual([]);
     expect(analyzeAudioEnergy([])).toEqual([]);
     expect(fuseAndRankCandidates([], [], 3, 20)).toEqual([]);
+  });
+});
+
+describe('Phase 11 Two-Stage Highlight Pipeline & Labeled Evaluation Suite', () => {
+  it('enforces hard baseline gate (normalizedChatScore=0 => finalScore=0) and boring/intro penalty', () => {
+    const gated = computeFinalHighlightScore({
+      normalizedChatScore: 0,
+      normalizedAudioScore: 95,
+      llmDimensions: {
+        reactionShock: 9,
+        skillClutch: 9,
+        crowdEnergy: 9,
+        comedyUnexpected: 9,
+        clipWorthiness: 9,
+        isBoringOrIntro: false,
+        reason: 'Even high LLM score cannot override zero chat baseline',
+      },
+    });
+    expect(gated.finalScore).toBe(0);
+
+    const introPenalized = computeFinalHighlightScore({
+      normalizedChatScore: 45,
+      llmDimensions: {
+        reactionShock: 2,
+        skillClutch: 1,
+        crowdEnergy: 4,
+        comedyUnexpected: 2,
+        clipWorthiness: 2,
+        isBoringOrIntro: true,
+        reason: 'Greeting stream intro chatter',
+      },
+    });
+    expect(introPenalized.finalScore).toBeLessThan(20);
+
+    const realClutch = computeFinalHighlightScore({
+      normalizedChatScore: 80,
+      normalizedAudioScore: 85,
+      llmDimensions: {
+        reactionShock: 9,
+        skillClutch: 10,
+        crowdEnergy: 9,
+        comedyUnexpected: 7,
+        clipWorthiness: 9,
+        isBoringOrIntro: false,
+        reason: 'Insane 1v5 clutch with explosive chat + scream',
+      },
+    });
+    // Weighted: 0.40*80 + 0.25*85 + 0.25*88 + 0.10*90 = 32 + 21.25 + 22 + 9 = 84
+    expect(realClutch.finalScore).toBeGreaterThanOrEqual(80);
+  });
+
+  it('achieves high precision, strong late-VOD recall, and zero boring false positives on 5-VOD eval set', async () => {
+    let totalRealHype = 0;
+    let totalRecalled = 0;
+    let totalTop3Predictions = 0;
+    let totalTop3TruePositives = 0;
+    let boringInTop5 = 0;
+
+    for (const vod of LABELED_EVAL_VODS) {
+      const stage1 = generateObjectiveShortlist(vod.pages, {
+        vodLengthSeconds: vod.vodLengthSeconds,
+        shortlistLimit: 10,
+        clipDurationSeconds: 20,
+        sensitivity: 'strict',
+      });
+
+      const stage2 = await rerankShortlistWithGemini(stage1.shortlist, vod.label, undefined, 3);
+      const top5 = stage1.shortlist.slice(0, 5);
+
+      const matchesWindow = (candStart: number, targetOffset: number) =>
+        Math.abs(candStart - targetOffset) <= 30;
+
+      for (const target of vod.realHypeOffsets) {
+        totalRealHype++;
+        if (stage2.ranked.some((r) => matchesWindow(r.startTimeSeconds, target))) {
+          totalRecalled++;
+        }
+      }
+
+      for (const pred of stage2.ranked) {
+        totalTop3Predictions++;
+        if (vod.realHypeOffsets.some((t) => matchesWindow(pred.startTimeSeconds, t))) {
+          totalTop3TruePositives++;
+        }
+      }
+
+      for (const cand of top5) {
+        if (vod.boringOffsets.some((b) => matchesWindow(cand.startTimeSeconds, b))) {
+          boringInTop5++;
+        }
+      }
+    }
+
+    const precisionAt3 =
+      totalTop3Predictions > 0 ? totalTop3TruePositives / totalTop3Predictions : 0;
+    const recall = totalRealHype > 0 ? totalRecalled / totalRealHype : 0;
+
+    // Exit gates: 100% precision & recall on labeled benchmark, 0 boring clips in top 5
+    expect(precisionAt3).toBe(1);
+    expect(recall).toBe(1);
+    expect(boringInTop5).toBe(0);
   });
 });

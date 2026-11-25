@@ -16,6 +16,9 @@ export type Platform = z.infer<typeof PlatformSchema>;
 export const QualityPresetSchema = z.enum(['best', '720p', '480p', '360p']).default('720p');
 export type QualityPreset = z.infer<typeof QualityPresetSchema>;
 
+export const AspectRatioSchema = z.enum(['16:9', '9:16', '1:1']).default('16:9');
+export type AspectRatio = z.infer<typeof AspectRatioSchema>;
+
 export const UrlTypeSchema = z.enum(['clip', 'vod', 'video', 'short', 'live']);
 export type UrlType = z.infer<typeof UrlTypeSchema>;
 
@@ -207,6 +210,7 @@ export const ClipRequestSchema = z.object({
     .max(60, 'Duration cannot exceed 60 seconds.')
     .default(30),
   quality: QualityPresetSchema,
+  aspectRatio: AspectRatioSchema,
   title: z
     .string()
     .max(100, 'Title cannot exceed 100 characters.')
@@ -227,6 +231,7 @@ export const ClipJobSchema = z.object({
   startTimeSeconds: z.number().min(0),
   durationSeconds: z.number().min(5).max(60),
   quality: QualityPresetSchema,
+  aspectRatio: AspectRatioSchema,
   title: z.string().max(100).optional(),
   status: JobStatusSchema,
   errorReason: z.string().optional(),
@@ -267,6 +272,7 @@ export const BatchJobSchema = z.object({
   platform: PlatformSchema.default('twitch'),
   urlType: UrlTypeSchema,
   quality: QualityPresetSchema,
+  aspectRatio: AspectRatioSchema,
   status: JobStatusSchema.default('pending'),
   totalParts: z.number().int().min(1).max(5),
   totalDurationSeconds: z.number().min(5).max(180),
@@ -299,6 +305,7 @@ export const HighlightJobSchema = z.object({
   chatId: z.number(),
   sourceUrl: z.string(),
   platform: PlatformSchema.default('twitch'),
+  aspectRatio: AspectRatioSchema,
   status: JobStatusSchema.default('pending'),
   candidates: z.array(HighlightCandidateSchema),
   createdAt: z.string(),

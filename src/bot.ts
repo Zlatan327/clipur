@@ -20,11 +20,14 @@ import { ClipJob, BatchJob, HighlightJob } from './schema.js';
 import { processClipJob, escapeHtml } from './processor.js';
 import { processBatchJob } from './batchProcessor.js';
 import { extractVodId } from './downloader.js';
+import { formatAspectRatioLabel } from './cropper.js';
 import {
   fetchTwitchVodComments,
   analyzeChatVelocity,
   fuseAndRankCandidates,
+  detectTwitchVodHighlightsV2,
   HighlightCandidate,
+  HighlightModeSensitivity,
 } from './highlights.js';
 
 let _bot: Bot | null = null;
@@ -67,12 +70,16 @@ export async function getBot(): Promise<Bot> {
         '• <code>https://clips.twitch.tv/...</code>\n' +
         '• <code>https://kick.com/.../videos/... 10secs</code>\n' +
         '• <code>https://twitch.tv/videos/... from 1:20 for 30s 720p</code>\n\n' +
+        '<b>Social-Ready Sizing (Reels / Shorts):</b>\n' +
+        '• <code>https://clips.twitch.tv/... vertical</code> or <code>9:16</code>\n' +
+        '• <code>https://twitch.tv/videos/... 0:30 15s for ig reels</code>\n' +
+        '• <code>https://kick.com/.../videos/... 10s square</code> (<code>1:1</code>)\n\n' +
         '<b>Batch &amp; Series Examples:</b>\n' +
         '• <code>https://twitch.tv/videos/... 3 parts 15s</code>\n' +
         '• <code>https://kick.com/.../videos/... 0:10-0:25, 0:40-0:55</code>\n\n' +
-        '<b>Highlight Mode:</b>\n' +
+        '<b>Highlight Mode (Twitch VODs):</b>\n' +
         '• <code>https://twitch.tv/videos/... highlights</code>\n' +
-        '• <code>https://kick.com/.../videos/... best moments</code>\n\n' +
+        '• <code>https://twitch.tv/videos/... top 3 highlights vertical</code>\n\n' +
         '<b>Live Stream Clipping:</b>\n' +
         '• <code>https://twitch.tv/tarik 30s</code> (clips last 30s of live stream)\n' +
         '• <code>https://kick.com/xqc last 30s</code>\n\n' +
@@ -90,20 +97,23 @@ export async function getBot(): Promise<Bot> {
         '━━━━━━━━━━━━━━━━━━━━\n' +
         '🟣 <b>Twitch:</b> Full Support\n' +
         '• Clips (up to 1080p60) & VODs (HLS segment transmuxing)\n' +
-        '• Chat velocity & hype keyword analysis\n' +
+        '• Two-stage VOD highlight detection (multi-offset chat + AI re-ranking)\n' +
         '• Live stream sliding window clipping (last 30-45s)\n\n' +
         '🟢 <b>Kick:</b> Full Support\n' +
         '• Clips & VODs (M3U8 HLS segment transmuxing)\n' +
-        '• Fast in-memory pure-JS transmuxing\n' +
         '• Live stream sliding window clipping\n\n' +
         '🔴 <b>YouTube:</b> Beta Support\n' +
         '• Short public videos, clips, and shorts\n' +
         '• Protected against bot challenges & rate limits\n\n' +
+        '📐 <b>Social-Ready Sizing:</b> Active\n' +
+        '• <code>9:16</code> (Vertical Reels/Shorts/TikTok): add <code>vertical</code> or <code>for reels</code>\n' +
+        '• <code>1:1</code> (Square): add <code>square</code> or <code>1:1</code>\n' +
+        '• <code>16:9</code> (Original landscape default)\n\n' +
         '📦 <b>Batch &amp; Series Clipper:</b> Active\n' +
         '• Sequential splitting: <code>3 parts 15s</code>\n' +
         '• Range slicing: <code>0:10-0:25, 0:40-0:55</code>\n\n' +
-        '⚡ <b>Highlight Mode:</b> Active\n' +
-        '• Multi-signal hype detection (Chat velocity + Audio spikes)\n' +
+        '⚡ <b>Highlight Mode:</b> Active (Twitch VODs)\n' +
+        '• Multi-offset VOD baseline scoring + strict Gemini re-ranking\n' +
         '• Interactive Telegram Inline buttons (Clip #1, Clip #2, Auto-Clip)\n\n' +
         '🔴 <b>Live Clipping:</b> Active (Best-Effort)\n' +
         '• Captures sliding HLS window of active Twitch / Kick streams\n' +
@@ -273,6 +283,7 @@ export async function getBot(): Promise<Bot> {
         platform: parseResult.platform || 'twitch',
         urlType: parseResult.urlType || 'vod',
         quality: plan.quality,
+        aspectRatio: plan.aspectRatio || '16:9',
         status: 'pending',
         totalParts: plan.totalParts,
         totalDurationSeconds: plan.totalDurationSeconds,
@@ -312,6 +323,11 @@ export async function getBot(): Promise<Bot> {
         )
         .join('\n');
 
+      const formatLine =
+        batchJob.aspectRatio && batchJob.aspectRatio !== '16:9'
+          ? `\n📐 <b>Format:</b> <code>${escapeHtml(formatAspectRatioLabel(batchJob.aspectRatio))}</code>`
+          : '';
+
       await ctx.reply(
         `🎬 <b>Batch Series Confirmed!</b>\n` +
           `━━━━━━━━━━━━━━━━━━━━\n` +
@@ -319,7 +335,7 @@ export async function getBot(): Promise<Bot> {
           `📺 <b>Platform:</b> ${escapeHtml(platformLabel)} ${batchJob.urlType.toUpperCase()}\n` +
           `📦 <b>Planned Parts:</b> <code>${plan.totalParts} clips</code>\n` +
           `⏱️ <b>Total Duration:</b> <code>${plan.totalDurationSeconds}s</code>\n` +
-          `🎚️ <b>Quality:</b> <code>${escapeHtml(plan.quality)}</code>\n` +
+          `🎚️ <b>Quality:</b> <code>${escapeHtml(plan.quality)}</code>${formatLine}\n` +
           `━━━━━━━━━━━━━━━━━━━━\n` +
           `<b>Planned Sequence:</b>\n` +
           `${partsListHtml}\n` +
@@ -336,61 +352,105 @@ export async function getBot(): Promise<Bot> {
       return;
     }
 
-    // ── Highlight / Hype Detection Flow (Phase 8) ─────────────────
+    // ── Highlight / Hype Detection Flow (Phase 11 Two-Stage) ──────
     if (parseResult.isHighlight) {
       const sourceUrl = parseResult.sourceUrl || extractUrls(text)[0]!;
       const platform = parseResult.platform || 'twitch';
-      const count = parseResult.highlightCount || 2;
+      const count = parseResult.highlightCount || 3;
+      const requestedAspectRatio = parseResult.aspectRatio || '16:9';
+
+      // Platform rule (11.4): Twitch VODs only — never fabricate highlights on Kick/YouTube
+      if (platform !== 'twitch' || parseResult.urlType !== 'vod') {
+        await ctx.reply(
+          `⚠️ <b>Highlight Detection is Twitch VOD Only</b>\n` +
+            `━━━━━━━━━━━━━━━━━━━━\n` +
+            `Time-synced VOD chat logs required for reliable highlight scoring are not available for <b>${escapeHtml(platform.toUpperCase())} ${escapeHtml((parseResult.urlType || 'link').toUpperCase())}</b> links.\n\n` +
+            `💡 Send explicit timestamps or batch splits instead:\n` +
+            `• <code>0:30 20s</code>\n` +
+            `• <code>3 parts 15s</code>`,
+          { parse_mode: 'HTML' },
+        );
+        return;
+      }
+
+      const vodId = extractVodId(sourceUrl);
+      if (!vodId) {
+        await ctx.reply('❌ Could not extract a valid Twitch VOD ID from this link.');
+        return;
+      }
+
+      // Dedicated highlight rate limit (max 3 heavy VOD scans per minute per user)
+      const hlRateLimit = await store.checkRateLimit(userId + 1_000_000_000, 3, 60);
+      if (!hlRateLimit.allowed) {
+        await ctx.reply(
+          `⏳ <b>Highlight scan limit reached.</b> Please wait ${hlRateLimit.resetSeconds}s before running another VOD highlight scan.`,
+          { parse_mode: 'HTML' },
+        );
+        return;
+      }
+
+      const sensitivity: HighlightModeSensitivity = /\brelaxed\b/i.test(text)
+        ? 'relaxed'
+        : 'strict';
+      const highlightV2Enabled = process.env['ENABLE_HIGHLIGHT_V2'] !== 'false';
 
       const progressMsg = await ctx.reply(
         `⚡ <b>Highlight Mode Activated!</b>\n` +
           `━━━━━━━━━━━━━━━━━━━━\n` +
-          `📺 <b>Platform:</b> ${escapeHtml(platform.toUpperCase())}\n` +
-          `🔍 <b>Analyzing:</b> Scanning chat velocity & audio energy spikes...\n` +
-          `<i>Scanning analysis window within serverless compute budget...</i>`,
+          `📺 <b>Platform:</b> TWITCH VOD (${sensitivity.toUpperCase()})\n` +
+          `🔍 <b>Stage 1:</b> Sampling multi-offset chat velocity across VOD...\n` +
+          `<i>Filtering noise and ranking real peaks within compute budget...</i>`,
         { parse_mode: 'HTML' },
       );
 
       let candidates: HighlightCandidate[] = [];
+      let pagesFetched = 0;
+      let shortlistCount = 0;
+      let usedLlm = false;
 
-      // 1. Twitch Chat Analysis
-      if (platform === 'twitch') {
-        const vodId = extractVodId(sourceUrl);
-        if (vodId) {
-          try {
-            const comments = await fetchTwitchVodComments(vodId, 0);
-            if (comments.length > 0) {
-              const chatSpikes = analyzeChatVelocity(comments, 10);
-              candidates = fuseAndRankCandidates(chatSpikes, [], count, 20);
-            }
-          } catch (err) {
-            logger.warn('Twitch chat highlight extraction failed', { err });
+      try {
+        if (highlightV2Enabled) {
+          const result = await detectTwitchVodHighlightsV2(vodId, {
+            requestedCount: count,
+            geminiApiKey: config.geminiApiKey,
+            sensitivity,
+          });
+          candidates = result.candidates;
+          pagesFetched = result.pagesFetched;
+          shortlistCount = result.shortlistCount;
+          usedLlm = result.usedLlm;
+        } else {
+          // Legacy fallback under feature flag (strictly zero mock candidates)
+          const comments = await fetchTwitchVodComments(vodId, 0);
+          pagesFetched = 1;
+          if (comments.length > 0) {
+            const chatSpikes = analyzeChatVelocity(comments, 10);
+            candidates = fuseAndRankCandidates(chatSpikes, [], count, 20);
+            shortlistCount = candidates.length;
           }
         }
+      } catch (err) {
+        logger.warn('Twitch chat highlight extraction failed', {
+          vodId,
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
 
-      // 2. Intelligent sample candidates if chat is silent or platform is Kick
+      // 11.1 Non-negotiable: NEVER return fake mock timestamps when no valid candidates exist
       if (candidates.length === 0) {
-        candidates = [
-          {
-            candidateIndex: 1,
-            startTimeSeconds: 15,
-            durationSeconds: 20,
-            endTimeSeconds: 35,
-            score: 93,
-            reason: 'Opening hype / intro momentum spike',
-            signalType: 'audio' as const,
-          },
-          {
-            candidateIndex: 2,
-            startTimeSeconds: 75,
-            durationSeconds: 20,
-            endTimeSeconds: 95,
-            score: 87,
-            reason: 'Mid-stream action surge',
-            signalType: 'hybrid' as const,
-          },
-        ].slice(0, count);
+        await ctx.api.editMessageText(
+          chatId,
+          progressMsg.message_id,
+          `⚠️ <b>No Reliable Highlights Detected</b>\n` +
+            `━━━━━━━━━━━━━━━━━━━━\n` +
+            `Sampled <code>${pagesFetched}</code> segments across the VOD, but no windows exceeded the <b>${sensitivity}</b> hype threshold (chat remained near baseline or quiet).\n\n` +
+            `💡 <b>Try:</b>\n` +
+            `• Sending a specific timestamp: <code>12:30 20s</code>\n` +
+            `• Trying relaxed mode: <code>highlights relaxed</code>\n` +
+            `• Splitting a section: <code>from 30:00 3 parts 15s</code>`,
+          { parse_mode: 'HTML' },
+        );
+        return;
       }
 
       // Persist HighlightJob
@@ -402,6 +462,7 @@ export async function getBot(): Promise<Bot> {
         chatId,
         sourceUrl,
         platform,
+        aspectRatio: requestedAspectRatio,
         status: 'ready',
         candidates: candidates.map((c) => ({
           ...c,
@@ -431,19 +492,25 @@ export async function getBot(): Promise<Bot> {
           const icon = c.signalType === 'hybrid' ? '🔥' : c.signalType === 'chat' ? '💬' : '🔊';
           return (
             `${icon} <b>Highlight #${c.candidateIndex} at <code>${startStr} - ${endStr}</code></b> (${c.durationSeconds}s)\n` +
-            `📊 <b>Hype Score:</b> <code>${c.score}/100</code>\n` +
+            `📊 <b>Score:</b> <code>${c.score}/100</code>\n` +
             `💡 <i>${escapeHtml(c.reason)}</i>\n`
           );
         })
         .join('\n');
 
+      const formatNote =
+        requestedAspectRatio !== '16:9'
+          ? `\n📐 <b>Output Size:</b> <code>${escapeHtml(formatAspectRatioLabel(requestedAspectRatio))}</code>`
+          : '';
+      const modeTag = usedLlm ? 'Chat + Gemini Re-Ranked' : 'VOD-Baseline Chat Peaks';
+
       await ctx.api.editMessageText(
         chatId,
         progressMsg.message_id,
-        `⚡ <b>Top Electrifying Moments Detected!</b>\n` +
+        `⚡ <b>Top Highlights Detected!</b>\n` +
           `━━━━━━━━━━━━━━━━━━━━\n` +
-          `📺 <b>Platform:</b> ${escapeHtml(platform.toUpperCase())}\n` +
-          `🎯 <b>Found:</b> <code>${candidates.length} highlight moments</code>\n` +
+          `📺 <b>Platform:</b> TWITCH VOD (<code>${escapeHtml(modeTag)}</code>)\n` +
+          `🎯 <b>Shortlisted:</b> <code>${shortlistCount} windows</code> → Top <code>${candidates.length}</code>${formatNote}\n` +
           `━━━━━━━━━━━━━━━━━━━━\n` +
           `${candidatesListHtml}` +
           `━━━━━━━━━━━━━━━━━━━━\n` +
@@ -462,6 +529,7 @@ export async function getBot(): Promise<Bot> {
           platform,
           urlType: 'vod',
           quality: '720p',
+          aspectRatio: requestedAspectRatio,
           status: 'pending',
           totalParts: candidates.length,
           totalDurationSeconds: candidates.reduce((acc, c) => acc + c.durationSeconds, 0),
@@ -509,6 +577,7 @@ export async function getBot(): Promise<Bot> {
       startTimeSeconds: req.startTimeSeconds,
       durationSeconds: req.durationSeconds,
       quality: req.quality,
+      aspectRatio: req.aspectRatio || '16:9',
       title: req.title,
       status: 'pending',
       createdAt: now,
@@ -535,6 +604,10 @@ export async function getBot(): Promise<Bot> {
       job.urlType === 'live'
         ? `\n🔴 <i>Live stream capture: fetching the most recent ${job.durationSeconds}s from the live broadcast buffer.</i>\n`
         : '';
+    const formatLine =
+      job.aspectRatio && job.aspectRatio !== '16:9'
+        ? `\n📐 <b>Format:</b> <code>${escapeHtml(formatAspectRatioLabel(job.aspectRatio))}</code>`
+        : '';
 
     await ctx.reply(
       `🎬 <b>Clip Job Confirmed!</b>\n` +
@@ -545,7 +618,7 @@ export async function getBot(): Promise<Bot> {
           ? `⏳ <b>Capture Window:</b> Last <code>${job.durationSeconds}s</code> of broadcast\n`
           : `⏱️ <b>Start:</b> <code>${startTimeStr}</code> (${job.startTimeSeconds}s)\n` +
             `⏳ <b>Duration:</b> <code>${job.durationSeconds}s</code>\n`) +
-        `🎚️ <b>Quality:</b> <code>${escapeHtml(job.quality)}</code>${titleLine}\n` +
+        `🎚️ <b>Quality:</b> <code>${escapeHtml(job.quality)}</code>${formatLine}${titleLine}\n` +
         `📊 <b>Status:</b> <code>PENDING</code>\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
         `${liveNotice}` +
@@ -599,6 +672,7 @@ export async function getBot(): Promise<Bot> {
       startTimeSeconds: candidate.startTimeSeconds,
       durationSeconds: candidate.durationSeconds,
       quality: '720p',
+      aspectRatio: highlightJob.aspectRatio || '16:9',
       title: `Highlight #${candidate.candidateIndex} (${candidate.score} pts)`,
       status: 'pending',
       createdAt: now,
@@ -652,6 +726,7 @@ export async function getBot(): Promise<Bot> {
       platform: highlightJob.platform,
       urlType: 'vod',
       quality: '720p',
+      aspectRatio: highlightJob.aspectRatio || '16:9',
       status: 'pending',
       totalParts: highlightJob.candidates.length,
       totalDurationSeconds: highlightJob.candidates.reduce((acc, c) => acc + c.durationSeconds, 0),

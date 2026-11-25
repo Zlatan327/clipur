@@ -7,8 +7,8 @@
  * 3. Enforces strict bounds: max 5 parts, 5s-60s per part, max 180s total batch duration.
  */
 
-import { parseTimestampToSeconds, extractQuality } from './parser.js';
-import { QualityPreset } from './schema.js';
+import { parseTimestampToSeconds, extractQuality, extractAspectRatio } from './parser.js';
+import { AspectRatio, QualityPreset } from './schema.js';
 
 export const MAX_BATCH_PARTS = 5;
 export const MAX_TOTAL_BATCH_DURATION_SECONDS = 180;
@@ -28,6 +28,7 @@ export interface BatchPlan {
   totalDurationSeconds: number;
   parts: BatchPartPlan[];
   quality: QualityPreset;
+  aspectRatio: AspectRatio;
 }
 
 export interface BatchParseResult {
@@ -39,7 +40,9 @@ export interface BatchParseResult {
 /**
  * Parses a single timestamp range string (e.g. "0:10-0:25", "1:20 to 1:40", "10s-25s").
  */
-export function parseSingleRange(rangeStr: string): { start: number; end: number; duration: number } | null {
+export function parseSingleRange(
+  rangeStr: string,
+): { start: number; end: number; duration: number } | null {
   const cleaned = rangeStr.replace(/[\[\]()]/g, '').trim();
   const match = cleaned.match(/^([\d:hms]+)\s*(?:-|to)\s*([\d:hms]+)$/i);
   if (!match || !match[1] || !match[2]) {
@@ -65,9 +68,13 @@ export function planSequentialSplit(
   partDuration: number,
   startOffset = 0,
   quality: QualityPreset = '720p',
+  aspectRatio: AspectRatio = '16:9',
 ): BatchPlan {
   const parts: BatchPartPlan[] = [];
-  const clampedDuration = Math.min(Math.max(partDuration, MIN_PART_DURATION_SECONDS), MAX_PART_DURATION_SECONDS);
+  const clampedDuration = Math.min(
+    Math.max(partDuration, MIN_PART_DURATION_SECONDS),
+    MAX_PART_DURATION_SECONDS,
+  );
 
   for (let i = 0; i < count; i++) {
     const start = startOffset + i * clampedDuration;
@@ -86,6 +93,7 @@ export function planSequentialSplit(
     totalDurationSeconds: count * clampedDuration,
     parts,
     quality,
+    aspectRatio,
   };
 }
 
@@ -95,6 +103,7 @@ export function planSequentialSplit(
 export function planExplicitRanges(
   rawRanges: string[],
   quality: QualityPreset = '720p',
+  aspectRatio: AspectRatio = '16:9',
 ): BatchPlan | null {
   const parts: BatchPartPlan[] = [];
 
@@ -104,7 +113,10 @@ export function planExplicitRanges(
       return null;
     }
 
-    const clampedDuration = Math.min(Math.max(parsed.duration, MIN_PART_DURATION_SECONDS), MAX_PART_DURATION_SECONDS);
+    const clampedDuration = Math.min(
+      Math.max(parsed.duration, MIN_PART_DURATION_SECONDS),
+      MAX_PART_DURATION_SECONDS,
+    );
     parts.push({
       partIndex: i + 1,
       startTimeSeconds: parsed.start,
@@ -123,6 +135,7 @@ export function planExplicitRanges(
     totalDurationSeconds,
     parts,
     quality,
+    aspectRatio,
   };
 }
 
@@ -169,16 +182,20 @@ export function validateBatchPlan(plan: BatchPlan): { valid: boolean; error?: st
 /**
  * Detects whether instruction text contains a batch request and generates a validated BatchPlan.
  */
-export function parseBatchInstructions(textWithoutUrl: string, urlTimestampSeconds = 0): BatchParseResult {
+export function parseBatchInstructions(
+  textWithoutUrl: string,
+  urlTimestampSeconds = 0,
+): BatchParseResult {
   const trimmed = textWithoutUrl.trim();
   if (!trimmed) {
     return { isBatch: false };
   }
 
-  const quality = extractQuality(trimmed);
+  const { aspectRatio, cleanedText: withoutRatio } = extractAspectRatio(trimmed);
+  const quality = extractQuality(withoutRatio);
 
   // Remove quality tokens
-  const textCleaned = trimmed
+  const textCleaned = withoutRatio
     .replace(/\b(?:best|1080p|720p|480p|360p|max|highest)\b/gi, '')
     .trim();
 
@@ -200,9 +217,10 @@ export function parseBatchInstructions(textWithoutUrl: string, urlTimestampSecon
 
   if (
     foundRanges.length >= 2 ||
-    (foundRanges.length === 1 && (textCleaned.includes(',') || textCleaned.toLowerCase().includes('part')))
+    (foundRanges.length === 1 &&
+      (textCleaned.includes(',') || textCleaned.toLowerCase().includes('part')))
   ) {
-    const plan = planExplicitRanges(foundRanges, quality);
+    const plan = planExplicitRanges(foundRanges, quality, aspectRatio);
     if (plan) {
       const validation = validateBatchPlan(plan);
       if (!validation.valid) {
@@ -225,8 +243,10 @@ export function parseBatchInstructions(textWithoutUrl: string, urlTimestampSecon
     const duration = parseTimestampToSeconds(splitMatch[3]);
 
     if (count > 0 && duration !== null) {
-      const startOffset = startStr ? parseTimestampToSeconds(startStr) ?? urlTimestampSeconds : urlTimestampSeconds;
-      const plan = planSequentialSplit(count, duration, startOffset, quality);
+      const startOffset = startStr
+        ? (parseTimestampToSeconds(startStr) ?? urlTimestampSeconds)
+        : urlTimestampSeconds;
+      const plan = planSequentialSplit(count, duration, startOffset, quality, aspectRatio);
       const validation = validateBatchPlan(plan);
       if (!validation.valid) {
         return { isBatch: true, error: validation.error };
@@ -245,8 +265,10 @@ export function parseBatchInstructions(textWithoutUrl: string, urlTimestampSecon
     const count = parseInt(everyMatch[3], 10);
 
     if (count > 0 && duration !== null) {
-      const startOffset = startStr ? parseTimestampToSeconds(startStr) ?? urlTimestampSeconds : urlTimestampSeconds;
-      const plan = planSequentialSplit(count, duration, startOffset, quality);
+      const startOffset = startStr
+        ? (parseTimestampToSeconds(startStr) ?? urlTimestampSeconds)
+        : urlTimestampSeconds;
+      const plan = planSequentialSplit(count, duration, startOffset, quality, aspectRatio);
       const validation = validateBatchPlan(plan);
       if (!validation.valid) {
         return { isBatch: true, error: validation.error };

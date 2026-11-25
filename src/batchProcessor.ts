@@ -15,6 +15,7 @@ import { logger } from './logger.js';
 import { getBot } from './bot.js';
 import { escapeHtml } from './processor.js';
 import { BatchPart } from './schema.js';
+import { formatAspectRatioLabel } from './cropper.js';
 
 const TELEGRAM_URL_LIMIT_BYTES = 20 * 1024 * 1024;
 
@@ -76,6 +77,7 @@ export async function processBatchJob(batchJobId: string): Promise<void> {
       part.durationSeconds,
       job.quality,
       job.platform,
+      job.aspectRatio || '16:9',
     );
 
     if (result.success && result.blobUrl) {
@@ -94,11 +96,17 @@ export async function processBatchJob(batchJobId: string): Promise<void> {
         .url('⬇️ Download MP4', result.blobUrl)
         .url(`📺 Source on ${platformLabel}`, job.sourceUrl);
 
+      const formatLine =
+        job.aspectRatio && job.aspectRatio !== '16:9'
+          ? `\n📐 <b>Format:</b> <code>${escapeHtml(formatAspectRatioLabel(job.aspectRatio))}</code>`
+          : '';
+
       const captionHtml =
         `🎬 <b>Part ${part.partIndex}/${job.totalParts} Ready!</b>\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
         `⏱️ <b>Range:</b> <code>${startStr} - ${endStr}</code> (${part.durationSeconds}s)\n` +
-        `📦 <b>Size:</b> <code>${sizeMb} MB</code> | 🎚️ <code>${escapeHtml(job.quality)}</code>`;
+        `📦 <b>Size:</b> <code>${sizeMb} MB</code> | 🎚️ <code>${escapeHtml(job.quality)}</code>` +
+        formatLine;
 
       // Deliver each part to user
       try {

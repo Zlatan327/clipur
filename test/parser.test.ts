@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   parseTimestampToSeconds,
   extractUrls,
+  extractAspectRatio,
   parseDeterministic,
   parseMessage,
 } from '../src/parser.js';
@@ -386,5 +387,64 @@ describe('Full parseMessage Pipeline', () => {
     const highlightLive = await parseMessage('https://twitch.tv/tarik highlights');
     expect(highlightLive.success).toBe(false);
     expect(highlightLive.error).toContain('Highlight detection scans recorded VODs');
+  });
+});
+
+describe('Social-Ready Sizing & Aspect Ratio Extraction (Phase 11)', () => {
+  it('recognizes vertical / Reels / Shorts phrasings as 9:16 without corrupting timestamps', async () => {
+    const phrases = [
+      'https://clips.twitch.tv/AlertWimpyDogeBCouch-u7VJ1kXWw72CzBhk for ig reels',
+      'https://www.twitch.tv/videos/2301982312 0:30 15s make vertical',
+      'https://www.twitch.tv/videos/2301982312 1:20 20s youtube shorts size',
+      'https://kick.com/xqc/clips/clip_01M7KECPEW9P1Y63PHKN8KZ0W8 9:16 tiktok ready',
+      'https://www.twitch.tv/videos/2301982312 10s portrait 480p',
+    ];
+
+    for (const msg of phrases) {
+      const res = await parseMessage(msg);
+      expect(res.success).toBe(true);
+      expect(res.request?.aspectRatio).toBe('9:16');
+    }
+
+    const withTime = await parseMessage(
+      'https://www.twitch.tv/videos/2301982312 0:30 15s for ig reels',
+    );
+    expect(withTime.request?.startTimeSeconds).toBe(30);
+    expect(withTime.request?.durationSeconds).toBe(15);
+    expect(withTime.request?.aspectRatio).toBe('9:16');
+  });
+
+  it('recognizes square (1:1) and landscape (16:9) preferences across single, batch, and highlights', async () => {
+    const sq = await parseMessage(
+      'https://clips.twitch.tv/AlertWimpyDogeBCouch-u7VJ1kXWw72CzBhk square',
+    );
+    expect(sq.success).toBe(true);
+    expect(sq.request?.aspectRatio).toBe('1:1');
+
+    const batchVert = await parseMessage(
+      'https://www.twitch.tv/videos/2301982312 3 parts 10s vertical',
+    );
+    expect(batchVert.success).toBe(true);
+    expect(batchVert.isBatch).toBe(true);
+    expect(batchVert.batchPlan?.aspectRatio).toBe('9:16');
+    expect(batchVert.aspectRatio).toBe('9:16');
+
+    const hlVert = await parseMessage(
+      'https://www.twitch.tv/videos/2301982312 top 3 highlights for reels',
+    );
+    expect(hlVert.success).toBe(true);
+    expect(hlVert.isHighlight).toBe(true);
+    expect(hlVert.aspectRatio).toBe('9:16');
+  });
+
+  it('does not confuse "short clip" or "04:03" timestamp with aspect ratios, while rejecting invalid ratios', async () => {
+    expect(extractAspectRatio('make a short clip at 4:03').invalidSizeError).toBeUndefined();
+    expect(extractAspectRatio('make a short clip at 4:03').aspectRatio).toBe('16:9');
+
+    const invalid = await parseMessage(
+      'https://clips.twitch.tv/AlertWimpyDogeBCouch-u7VJ1kXWw72CzBhk size 21:9',
+    );
+    expect(invalid.success).toBe(false);
+    expect(invalid.error).toContain('Unsupported size/aspect ratio');
   });
 });

@@ -13,6 +13,7 @@ import { getJobStore } from './storage.js';
 import { downloadAndUploadMedia } from './downloader.js';
 import { logger } from './logger.js';
 import { getBot } from './bot.js';
+import { formatAspectRatioLabel } from './cropper.js';
 
 export function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -38,6 +39,7 @@ export async function processClipJob(jobId: string): Promise<void> {
     job.durationSeconds,
     job.quality,
     job.platform,
+    job.aspectRatio || '16:9',
   );
 
   const bot = await getBot();
@@ -70,13 +72,19 @@ export async function processClipJob(jobId: string): Promise<void> {
         .url('⬇️ Download MP4', result.blobUrl)
         .url(`📺 Source on ${platformLabel}`, job.sourceUrl);
 
+      const formatLine =
+        job.aspectRatio && job.aspectRatio !== '16:9'
+          ? `\n📐 <b>Format:</b> <code>${escapeHtml(formatAspectRatioLabel(job.aspectRatio))}</code>`
+          : '';
+
       const captionHtml =
         `🎉 <b>Your Clip is Ready!</b>\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
         `🆔 <b>ID:</b> <code>${escapeHtml(job.id)}</code>\n` +
         `📺 <b>Platform:</b> <code>${escapeHtml(platformLabel)}</code>\n` +
         `⏱️ <b>Duration:</b> <code>${result.durationSeconds || job.durationSeconds}s</code>\n` +
-        `📦 <b>Size:</b> <code>${sizeMb} MB</code> | 🎚️ <code>${escapeHtml(job.quality)}</code>`;
+        `📦 <b>Size:</b> <code>${sizeMb} MB</code> | 🎚️ <code>${escapeHtml(job.quality)}</code>` +
+        formatLine;
 
       let deliveredAsVideo = false;
 

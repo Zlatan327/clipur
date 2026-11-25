@@ -10,6 +10,7 @@
 
 import { GoogleGenAI, Type } from '@google/genai';
 import {
+  AspectRatio,
   ClipRequest,
   ClipRequestSchema,
   UrlType,
@@ -28,6 +29,7 @@ export interface ParseResult {
   isHighlight?: boolean;
   highlightCount?: number;
   autoClip?: boolean;
+  aspectRatio?: AspectRatio;
   request?: ClipRequest;
   sourceUrl?: string;
   platform?: Platform;
@@ -125,6 +127,58 @@ export function extractQuality(text: string): QualityPreset {
 }
 
 /**
+ * Extracts optional social-ready aspect ratio ("9:16", "vertical", "ig reels", "youtube shorts", "1:1", "square")
+ * and returns the remaining text with sizing tokens stripped cleanly.
+ */
+export function extractAspectRatio(text: string): {
+  aspectRatio: AspectRatio;
+  cleanedText: string;
+  invalidSizeError?: string;
+} {
+  // Flag explicit unsupported aspect ratios (without catching mm:ss timestamps like 1:20 or 4:03)
+  const unsupportedMatch = text.match(
+    /\b(?:(?:aspect(?:\s*ratio)?|size|crop)\s*(?:to|of|:)?\s*(21:9|4:3|4:5|3:4|ultrawide)|(21:9|4:5|ultrawide))\b/i,
+  );
+  if (unsupportedMatch) {
+    return {
+      aspectRatio: '16:9',
+      cleanedText: text,
+      invalidSizeError:
+        'Unsupported size/aspect ratio requested. Supported formats: 9:16 (vertical / Reels / Shorts), 1:1 (square), or 16:9 (original).',
+    };
+  }
+
+  let aspectRatio: AspectRatio = '16:9';
+
+  const verticalRegex =
+    /\b(?:make\s+(?:it\s+)?)?(?:for\s+)?(?:(?:ig|instagram|fb|facebook)\s*reels?|ig\s*ready|instagram\s*ready|(?:yt|youtube)\s*shorts?|reels?\s*(?:size|format|ready)?|shorts?\s*(?:size|format|ready)|tiktok(?:\s*(?:size|format|ready))?|9\s*[:x]\s*16|vertical|portrait|phone\s*size)\b/gi;
+  const squareRegex =
+    /\b(?:make\s+(?:it\s+)?)?(?:for\s+)?(?:1\s*[:x]\s*1|square(?:\s*(?:size|format|crop))?|(?:ig|instagram)\s*post)\b/gi;
+  const landscapeRegex = /\b(?:for\s+)?(?:16\s*[:x]\s*9|landscape|widescreen|horizontal)\b/gi;
+
+  let cleanedText = text;
+
+  if (verticalRegex.test(cleanedText)) {
+    aspectRatio = '9:16';
+    cleanedText = cleanedText.replace(verticalRegex, ' ');
+  } else if (squareRegex.test(cleanedText)) {
+    aspectRatio = '1:1';
+    cleanedText = cleanedText.replace(squareRegex, ' ');
+  } else if (landscapeRegex.test(cleanedText)) {
+    aspectRatio = '16:9';
+    cleanedText = cleanedText.replace(landscapeRegex, ' ');
+  }
+
+  // Strip stray connector words left by phrase removal ("make it", "size", "format")
+  cleanedText = cleanedText
+    .replace(/\b(?:make\s+it|ready\s+for)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return { aspectRatio, cleanedText };
+}
+
+/**
  * Deterministic parser for standard structured messages across platforms.
  */
 export function parseDeterministic(
@@ -149,6 +203,8 @@ export function parseDeterministic(
 
   // Remove the URL from the text to isolate instructions (handles both full and bare URLs)
   let textWithoutUrl = stripUrlFromText(text, validatedUrl);
+  const { aspectRatio, cleanedText } = extractAspectRatio(textWithoutUrl);
+  textWithoutUrl = cleanedText;
   const quality = extractQuality(textWithoutUrl);
 
   // Remove quality tokens from instruction text so they don't get mixed with times
@@ -164,6 +220,7 @@ export function parseDeterministic(
       startTimeSeconds: urlTimestampSeconds,
       durationSeconds: 30,
       quality,
+      aspectRatio,
     };
   }
 
@@ -192,6 +249,7 @@ export function parseDeterministic(
         startTimeSeconds: start,
         durationSeconds: duration !== null ? Math.min(Math.max(duration, 5), 60) : 30,
         quality,
+        aspectRatio,
       };
     }
   }
@@ -210,6 +268,7 @@ export function parseDeterministic(
         startTimeSeconds: start,
         durationSeconds: Math.min(Math.max(dur, 5), 60),
         quality,
+        aspectRatio,
       };
     }
   }
@@ -227,6 +286,7 @@ export function parseDeterministic(
         startTimeSeconds: urlTimestampSeconds,
         durationSeconds: Math.min(Math.max(dur, 5), 60),
         quality,
+        aspectRatio,
       };
     }
   }
@@ -248,6 +308,7 @@ export function parseDeterministic(
           startTimeSeconds: parsedStart,
           durationSeconds: 30,
           quality,
+          aspectRatio,
         };
       }
     }
@@ -263,6 +324,7 @@ export function parseDeterministic(
           startTimeSeconds: urlTimestampSeconds,
           durationSeconds: Math.min(Math.max(parsedVal, 5), 60),
           quality,
+          aspectRatio,
         };
       }
     }
@@ -278,6 +340,7 @@ export function parseDeterministic(
           startTimeSeconds: 0,
           durationSeconds: Math.min(Math.max(numeric, 5), 60),
           quality,
+          aspectRatio,
         };
       } else {
         return {
@@ -286,6 +349,7 @@ export function parseDeterministic(
           startTimeSeconds: Math.floor(numeric),
           durationSeconds: 30,
           quality,
+          aspectRatio,
         };
       }
     }
@@ -312,6 +376,7 @@ export function parseDeterministic(
           startTimeSeconds: parsedStart,
           durationSeconds: parsedDuration,
           quality,
+          aspectRatio,
         };
       }
     }
@@ -342,6 +407,7 @@ Rules:
 - startTimeSeconds: Start offset in seconds (non-negative number). If not specified or if it's a clip, use 0.
 - durationSeconds: Length of clip in seconds (integer between 5 and 60). Default to 30 if not specified.
 - quality: One of "best", "720p", "480p", "360p". Default to "720p".
+- aspectRatio: One of "16:9" (default), "9:16" (vertical/Reels/Shorts/TikTok), "1:1" (square).
 - title: Optional short title if requested by user, max 100 characters.`;
 
     const response = await ai.models.generateContent({
@@ -359,6 +425,11 @@ Rules:
               enum: ['best', '720p', '480p', '360p'],
               description: 'Video quality preference',
             },
+            aspectRatio: {
+              type: Type.STRING,
+              enum: ['16:9', '9:16', '1:1'],
+              description: 'Output video aspect ratio',
+            },
             title: {
               type: Type.STRING,
               description: 'Optional title for the clip',
@@ -374,6 +445,11 @@ Rules:
     if (!responseText) return null;
 
     const rawJson = JSON.parse(responseText) as Record<string, unknown>;
+    const rawRatio = rawJson['aspectRatio'];
+    const parsedRatio: AspectRatio =
+      rawRatio === '9:16' || rawRatio === '1:1' || rawRatio === '16:9'
+        ? rawRatio
+        : extractAspectRatio(text).aspectRatio;
 
     return {
       sourceUrl: validatedUrl,
@@ -385,6 +461,7 @@ Rules:
           ? Math.min(Math.max(rawJson['durationSeconds'], 5), 60)
           : 30,
       quality: (rawJson['quality'] as QualityPreset) || '720p',
+      aspectRatio: parsedRatio,
       title: typeof rawJson['title'] === 'string' ? rawJson['title'] : undefined,
     };
   } catch (error) {
@@ -450,6 +527,16 @@ export async function parseMessage(text: string, geminiApiKey?: string): Promise
 
   const remainingText = stripUrlFromText(text, validUrl);
 
+  // Check requested aspect ratio early across all modes
+  const aspectCheck = extractAspectRatio(remainingText);
+  if (aspectCheck.invalidSizeError) {
+    return {
+      success: false,
+      error: `❌ ${aspectCheck.invalidSizeError}`,
+    };
+  }
+  const requestedAspectRatio = aspectCheck.aspectRatio;
+
   // 3. Check for Batch / Series Request
   const batchResult = parseBatchInstructions(remainingText, urlTimestampSeconds);
   if (batchResult.isBatch) {
@@ -471,6 +558,7 @@ export async function parseMessage(text: string, geminiApiKey?: string): Promise
         success: true,
         isBatch: true,
         batchPlan: batchResult.plan,
+        aspectRatio: batchResult.plan.aspectRatio,
         sourceUrl: validUrl,
         platform,
         urlType,
@@ -480,7 +568,7 @@ export async function parseMessage(text: string, geminiApiKey?: string): Promise
   }
 
   // 4. Check for Highlight / Hype Detection Mode
-  const highlightInfo = detectHighlightRequest(remainingText);
+  const highlightInfo = detectHighlightRequest(aspectCheck.cleanedText);
   if (highlightInfo.isHighlight) {
     if (urlType === 'live') {
       return {
@@ -494,6 +582,7 @@ export async function parseMessage(text: string, geminiApiKey?: string): Promise
       isHighlight: true,
       highlightCount: highlightInfo.requestedCount,
       autoClip: highlightInfo.autoClip,
+      aspectRatio: requestedAspectRatio,
       sourceUrl: validUrl,
       platform,
       urlType,
@@ -525,6 +614,7 @@ export async function parseMessage(text: string, geminiApiKey?: string): Promise
       startTimeSeconds: 0,
       durationSeconds: 30,
       quality: '720p',
+      aspectRatio: requestedAspectRatio,
     };
     parserUsed = 'default';
   }

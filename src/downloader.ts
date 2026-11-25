@@ -24,6 +24,7 @@ import { put } from '@vercel/blob';
 import { logger } from './logger.js';
 import { QualityPreset, Platform, validateMediaUrl } from './schema.js';
 import { transmuxTsToMp4 } from './transmuxer.js';
+import { AspectRatio, cropVideoBuffer, getAspectRatioFileSuffix } from './cropper.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -33,7 +34,74 @@ export interface DownloadResult {
   downloadUrl?: string;
   fileSizeBytes?: number;
   durationSeconds?: number;
+  aspectRatio?: AspectRatio;
   error?: string;
+}
+
+/**
+ * Verifies MP4 container integrity, runs optional FFmpeg social sizing crop,
+ * enforces Telegram size limits, and uploads to Vercel Blob.
+ */
+async function finalizeAndUploadMp4(
+  jobId: string,
+  rawBuffer: Buffer,
+  durationSeconds: number,
+  aspectRatio: AspectRatio,
+  label: string,
+  startTimeMs: number,
+): Promise<DownloadResult> {
+  if (rawBuffer.length === 0) {
+    throw new Error(`${label} video stream is empty (0 bytes).`);
+  }
+  if (rawBuffer.length > 48 * 1024 * 1024) {
+    throw new Error(
+      `${label} size (${(rawBuffer.length / (1024 * 1024)).toFixed(1)}MB) exceeds 48MB limit.`,
+    );
+  }
+  if (!verifyMp4MagicBytes(rawBuffer)) {
+    throw new Error(`${label} failed MP4 container magic bytes verification.`);
+  }
+
+  let finalBuffer = rawBuffer;
+  if (aspectRatio !== '16:9') {
+    const cropped = await cropVideoBuffer(rawBuffer, aspectRatio, jobId);
+    finalBuffer = cropped.buffer;
+  }
+
+  const fileSizeBytes = finalBuffer.length;
+  const suffix = getAspectRatioFileSuffix(aspectRatio);
+  const blobKey = `clips/${jobId}${suffix}.mp4`;
+
+  logger.info('Uploading verified clip to Vercel Blob', {
+    jobId,
+    label,
+    aspectRatio,
+    fileSizeBytes,
+    blobKey,
+  });
+
+  const blob = await put(blobKey, finalBuffer, {
+    access: 'public',
+    contentType: 'video/mp4',
+  });
+
+  logger.info(`${label} processed and uploaded successfully`, {
+    jobId,
+    blobUrl: blob.url,
+    fileSizeBytes,
+    aspectRatio,
+    durationSeconds,
+    totalDurationMs: Date.now() - startTimeMs,
+  });
+
+  return {
+    success: true,
+    blobUrl: blob.url,
+    downloadUrl: blob.downloadUrl,
+    fileSizeBytes,
+    durationSeconds,
+    aspectRatio,
+  };
 }
 
 /**
@@ -416,6 +484,7 @@ export async function downloadAndUploadClip(
   jobId: string,
   sourceUrl: string,
   quality: QualityPreset,
+  aspectRatio: AspectRatio = '16:9',
 ): Promise<DownloadResult> {
   const startTime = Date.now();
 
@@ -425,7 +494,7 @@ export async function downloadAndUploadClip(
       throw new Error('Could not parse clip slug from URL.');
     }
 
-    logger.info('Resolving Twitch clip stream', { jobId, slug, quality });
+    logger.info('Resolving Twitch clip stream', { jobId, slug, quality, aspectRatio });
     const { streamUrl, durationSeconds, title } = await resolveTwitchClipStream(slug, quality);
 
     logger.info('Streaming clip from Twitch CDN', { jobId, durationSeconds, title });
@@ -434,50 +503,17 @@ export async function downloadAndUploadClip(
       throw new Error(`Failed to stream video from CDN: ${response.status} ${response.statusText}`);
     }
 
-    // Read response into memory buffer
     const arrayBuffer = await response.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
-    const fileSizeBytes = buffer.length;
 
-    // 1. Enforce size limits (Telegram 50MB max, safe 48MB)
-    if (fileSizeBytes === 0) {
-      throw new Error('Downloaded video stream is empty (0 bytes).');
-    }
-    if (fileSizeBytes > 48 * 1024 * 1024) {
-      throw new Error(
-        `Clip size (${(fileSizeBytes / (1024 * 1024)).toFixed(1)}MB) exceeds 48MB limit.`,
-      );
-    }
-
-    // 2. Verify MP4 container magic bytes
-    if (!verifyMp4MagicBytes(buffer)) {
-      throw new Error('Video stream failed MP4 container magic bytes verification.');
-    }
-
-    // 3. Upload to Vercel Blob
-    const blobKey = `clips/${jobId}.mp4`;
-    logger.info('Uploading verified clip to Vercel Blob', { jobId, fileSizeBytes, blobKey });
-
-    const blob = await put(blobKey, buffer, {
-      access: 'public',
-      contentType: 'video/mp4',
-    });
-
-    const totalDurationMs = Date.now() - startTime;
-    logger.info('Clip downloaded, verified, and uploaded successfully', {
+    return await finalizeAndUploadMp4(
       jobId,
-      blobUrl: blob.url,
-      fileSizeBytes,
-      totalDurationMs,
-    });
-
-    return {
-      success: true,
-      blobUrl: blob.url,
-      downloadUrl: blob.downloadUrl,
-      fileSizeBytes,
+      buffer,
       durationSeconds,
-    };
+      aspectRatio,
+      'Twitch clip',
+      startTime,
+    );
   } catch (error) {
     const rawMsg = error instanceof Error ? error.message : String(error);
     logger.error('Failed to download or upload clip', {
@@ -502,6 +538,7 @@ export async function downloadAndUploadVod(
   startTimeSeconds: number,
   durationSeconds: number,
   quality: QualityPreset,
+  aspectRatio: AspectRatio = '16:9',
 ): Promise<DownloadResult> {
   const startTime = Date.now();
 
@@ -549,48 +586,16 @@ export async function downloadAndUploadVod(
 
     logger.info('Transmuxing TS segments to MP4', { jobId, segmentCount: segmentBuffers.length });
     const mp4Buffer = await transmuxTsToMp4(segmentBuffers);
-    const fileSizeBytes = mp4Buffer.length;
-
-    if (fileSizeBytes === 0) {
-      throw new Error('Transmuxed video buffer is empty (0 bytes).');
-    }
-    if (fileSizeBytes > 48 * 1024 * 1024) {
-      throw new Error(
-        `VOD clip size (${(fileSizeBytes / (1024 * 1024)).toFixed(1)}MB) exceeds 48MB limit.`,
-      );
-    }
-
-    if (!verifyMp4MagicBytes(mp4Buffer)) {
-      throw new Error('Transmuxed video failed MP4 container magic bytes verification.');
-    }
-
-    // Upload to Vercel Blob
-    const blobKey = `clips/${jobId}.mp4`;
-    logger.info('Uploading verified VOD clip to Vercel Blob', { jobId, fileSizeBytes, blobKey });
-
-    const blob = await put(blobKey, mp4Buffer, {
-      access: 'public',
-      contentType: 'video/mp4',
-    });
-
-    const totalDurationMs = Date.now() - startTime;
     const actualDuration = Math.round(segments.reduce((acc, s) => acc + s.duration, 0));
 
-    logger.info('VOD clip transmuxed and uploaded successfully', {
+    return await finalizeAndUploadMp4(
       jobId,
-      blobUrl: blob.url,
-      fileSizeBytes,
-      totalDurationMs,
+      mp4Buffer,
       actualDuration,
-    });
-
-    return {
-      success: true,
-      blobUrl: blob.url,
-      downloadUrl: blob.downloadUrl,
-      fileSizeBytes,
-      durationSeconds: actualDuration,
-    };
+      aspectRatio,
+      'Twitch VOD clip',
+      startTime,
+    );
   } catch (error) {
     const rawMsg = error instanceof Error ? error.message : String(error);
     logger.error('Failed to process VOD clip', {
@@ -615,6 +620,7 @@ export async function downloadAndUploadKick(
   startTimeSeconds: number,
   durationSeconds: number,
   _quality: QualityPreset,
+  aspectRatio: AspectRatio = '16:9',
 ): Promise<DownloadResult> {
   const startTime = Date.now();
 
@@ -717,48 +723,16 @@ export async function downloadAndUploadKick(
 
     logger.info('Transmuxing Kick TS chunks to MP4', { jobId, chunkCount: chunks.length });
     const mp4Buffer = await transmuxTsToMp4(chunks);
-    const fileSizeBytes = mp4Buffer.length;
-
-    if (fileSizeBytes === 0) {
-      throw new Error('Transmuxed Kick video buffer is empty (0 bytes).');
-    }
-    if (fileSizeBytes > 48 * 1024 * 1024) {
-      throw new Error(
-        `Kick clip size (${(fileSizeBytes / (1024 * 1024)).toFixed(1)}MB) exceeds 48MB limit.`,
-      );
-    }
-
-    if (!verifyMp4MagicBytes(mp4Buffer)) {
-      throw new Error('Transmuxed Kick video failed MP4 container magic bytes verification.');
-    }
-
-    // Upload to Vercel Blob
-    const blobKey = `clips/${jobId}.mp4`;
-    logger.info('Uploading verified Kick clip to Vercel Blob', { jobId, fileSizeBytes, blobKey });
-
-    const blob = await put(blobKey, mp4Buffer, {
-      access: 'public',
-      contentType: 'video/mp4',
-    });
-
-    const totalDurationMs = Date.now() - startTime;
     const actualDuration = Math.round(segments.reduce((acc, s) => acc + s.duration, 0));
 
-    logger.info('Kick clip transmuxed and uploaded successfully', {
+    return await finalizeAndUploadMp4(
       jobId,
-      blobUrl: blob.url,
-      fileSizeBytes,
-      totalDurationMs,
+      mp4Buffer,
       actualDuration,
-    });
-
-    return {
-      success: true,
-      blobUrl: blob.url,
-      downloadUrl: blob.downloadUrl,
-      fileSizeBytes,
-      durationSeconds: actualDuration,
-    };
+      aspectRatio,
+      'Kick clip',
+      startTime,
+    );
   } catch (error) {
     const rawMsg = error instanceof Error ? error.message : String(error);
     logger.error('Failed to process Kick clip', { jobId, error: rawMsg });
@@ -779,6 +753,7 @@ export async function downloadAndUploadYouTube(
   _startTimeSeconds: number,
   _durationSeconds: number,
   _quality: QualityPreset,
+  aspectRatio: AspectRatio = '16:9',
 ): Promise<DownloadResult> {
   const startTime = Date.now();
 
@@ -819,48 +794,8 @@ export async function downloadAndUploadYouTube(
 
     const arrayBuffer = await response.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
-    const fileSizeBytes = buffer.length;
 
-    if (fileSizeBytes === 0) {
-      throw new Error('Downloaded YouTube video stream is empty (0 bytes).');
-    }
-    if (fileSizeBytes > 48 * 1024 * 1024) {
-      throw new Error(
-        `YouTube video size (${(fileSizeBytes / (1024 * 1024)).toFixed(1)}MB) exceeds 48MB limit.`,
-      );
-    }
-
-    if (!verifyMp4MagicBytes(buffer)) {
-      throw new Error('YouTube video failed MP4 container magic bytes verification.');
-    }
-
-    const blobKey = `clips/${jobId}.mp4`;
-    logger.info('Uploading verified YouTube video to Vercel Blob', {
-      jobId,
-      fileSizeBytes,
-      blobKey,
-    });
-
-    const blob = await put(blobKey, buffer, {
-      access: 'public',
-      contentType: 'video/mp4',
-    });
-
-    const totalDurationMs = Date.now() - startTime;
-    logger.info('YouTube video uploaded successfully', {
-      jobId,
-      blobUrl: blob.url,
-      fileSizeBytes,
-      totalDurationMs,
-    });
-
-    return {
-      success: true,
-      blobUrl: blob.url,
-      downloadUrl: blob.downloadUrl,
-      fileSizeBytes,
-      durationSeconds: 30, // approximate or detected duration
-    };
+    return await finalizeAndUploadMp4(jobId, buffer, 30, aspectRatio, 'YouTube clip', startTime);
   } catch (error) {
     const rawMsg = error instanceof Error ? error.message : String(error);
     logger.error('Failed to process YouTube video', { jobId, error: rawMsg });
@@ -882,6 +817,7 @@ export async function downloadAndUploadLiveStream(
   durationSeconds: number,
   quality: QualityPreset,
   platform: Platform = 'twitch',
+  aspectRatio: AspectRatio = '16:9',
 ): Promise<DownloadResult> {
   const startTime = Date.now();
   // Safe bounds for live clipping: min 5s, max 45s (default 30s)
@@ -1002,45 +938,15 @@ export async function downloadAndUploadLiveStream(
 
     logger.info('Transmuxing live TS chunks in-memory to MP4', { jobId });
     const mp4Buffer = await transmuxTsToMp4(chunkBuffers);
-    const fileSizeBytes = mp4Buffer.length;
 
-    if (fileSizeBytes === 0) {
-      throw new Error('Transmuxed live video is empty (0 bytes).');
-    }
-    if (fileSizeBytes > 48 * 1024 * 1024) {
-      throw new Error(
-        `Live clip size (${(fileSizeBytes / (1024 * 1024)).toFixed(1)}MB) exceeds 48MB limit.`,
-      );
-    }
-
-    if (!verifyMp4MagicBytes(mp4Buffer)) {
-      throw new Error('Live clip failed MP4 container magic bytes verification.');
-    }
-
-    const blobKey = `clips/${jobId}.mp4`;
-    logger.info('Uploading live clip to Vercel Blob', { jobId, fileSizeBytes, blobKey });
-
-    const blob = await put(blobKey, mp4Buffer, {
-      access: 'public',
-      contentType: 'video/mp4',
-    });
-
-    const totalDurationMs = Date.now() - startTime;
-    logger.info('Live clip uploaded successfully', {
+    return await finalizeAndUploadMp4(
       jobId,
-      blobUrl: blob.url,
-      fileSizeBytes,
-      actualDuration: accumulated,
-      totalDurationMs,
-    });
-
-    return {
-      success: true,
-      blobUrl: blob.url,
-      downloadUrl: blob.downloadUrl,
-      fileSizeBytes,
-      durationSeconds: Math.round(accumulated),
-    };
+      mp4Buffer,
+      Math.round(accumulated),
+      aspectRatio,
+      'Live clip',
+      startTime,
+    );
   } catch (error) {
     const rawMsg = error instanceof Error ? error.message : String(error);
     logger.error('Failed to process live stream clip', { jobId, error: rawMsg });
@@ -1062,6 +968,7 @@ export async function downloadAndUploadMedia(
   durationSeconds: number,
   quality: QualityPreset,
   platform?: Platform,
+  aspectRatio: AspectRatio = '16:9',
 ): Promise<DownloadResult> {
   // Infer or validate platform if not explicitly passed
   let resolvedPlatform = platform;
@@ -1078,28 +985,50 @@ export async function downloadAndUploadMedia(
       durationSeconds,
       quality,
       resolvedPlatform,
+      aspectRatio,
     );
   }
 
   // 2. Kick
   if (resolvedPlatform === 'kick') {
-    return downloadAndUploadKick(jobId, sourceUrl, startTimeSeconds, durationSeconds, quality);
+    return downloadAndUploadKick(
+      jobId,
+      sourceUrl,
+      startTimeSeconds,
+      durationSeconds,
+      quality,
+      aspectRatio,
+    );
   }
 
   // 3. YouTube
   if (resolvedPlatform === 'youtube') {
-    return downloadAndUploadYouTube(jobId, sourceUrl, startTimeSeconds, durationSeconds, quality);
+    return downloadAndUploadYouTube(
+      jobId,
+      sourceUrl,
+      startTimeSeconds,
+      durationSeconds,
+      quality,
+      aspectRatio,
+    );
   }
 
   // 4. Twitch (default)
   const clipSlug = extractClipSlug(sourceUrl);
   if (clipSlug) {
-    return downloadAndUploadClip(jobId, sourceUrl, quality);
+    return downloadAndUploadClip(jobId, sourceUrl, quality, aspectRatio);
   }
 
   const vodId = extractVodId(sourceUrl);
   if (vodId) {
-    return downloadAndUploadVod(jobId, vodId, startTimeSeconds, durationSeconds, quality);
+    return downloadAndUploadVod(
+      jobId,
+      vodId,
+      startTimeSeconds,
+      durationSeconds,
+      quality,
+      aspectRatio,
+    );
   }
 
   return {
